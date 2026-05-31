@@ -60,6 +60,7 @@ module falcon_accelerator #(
   localparam logic [31:0] MODE_POINTWISE_MUL1024 = 32'd4;
   localparam logic [31:0] MODE_INTT_HLS          = 32'd5;
   localparam logic [31:0] MODE_POINTWISE_MUL1024_MONTY = 32'd6;
+  localparam logic [31:0] MODE_POINTWISE_MUL1024_MONTY_DMA = 32'd8;
   localparam logic [31:0] MODE_POLY_SUB1024           = 32'd7;
 
   // Falcon parameters
@@ -70,6 +71,11 @@ module falcon_accelerator #(
   localparam int unsigned LOCAL_MEM_N    = 32;
   localparam int unsigned POINTWISE_N    = 1024;
   localparam int unsigned POINTWISE_MEM_N = 2048;
+
+  localparam logic [1:0] DMA_PW_IDLE     = 2'd0;
+  localparam logic [1:0] DMA_PW_COPY_IN  = 2'd1;
+  localparam logic [1:0] DMA_PW_COMPUTE  = 2'd2;
+  localparam logic [1:0] DMA_PW_COPY_OUT = 2'd3;
 
   // Keep W used. Dummy path remains 32-bit.
   localparam logic [31:0] DATA_MASK = (W >= 32) ? 32'hFFFF_FFFF : ((32'h1 << W) - 1);
@@ -98,6 +104,9 @@ module falcon_accelerator #(
   logic [31:0] ntt_mem_q [0:LOCAL_MEM_N-1];
   logic [31:0] pointwise_mem_q [0:POINTWISE_MEM_N-1];
   logic [31:0] obi_window_mem_q [0:POINTWISE_MEM_N-1];
+
+  logic [1:0]  dma_pw_state_q;
+  logic [10:0] dma_copy_idx_q;
   logic [9:0]  pointwise_idx_q;
 
   logic        done_q;
@@ -469,8 +478,10 @@ module falcon_accelerator #(
         done_q      <= 1'b0;
         cycle_cnt_q <= 8'h0;
 
-        if ((mode_q == MODE_POINTWISE_MUL1024) || (mode_q == MODE_POINTWISE_MUL1024_MONTY) || (mode_q == MODE_POLY_SUB1024)) begin
+        if ((mode_q == MODE_POINTWISE_MUL1024) || (mode_q == MODE_POINTWISE_MUL1024_MONTY) || (mode_q == MODE_POLY_SUB1024) || (mode_q == MODE_POINTWISE_MUL1024_MONTY_DMA)) begin
           pointwise_idx_q <= 10'h0;
+        dma_pw_state_q  <= DMA_PW_IDLE;
+        dma_copy_idx_q  <= 11'h0;
         end
       end
 
@@ -490,12 +501,17 @@ module falcon_accelerator #(
             done_q   <= 1'b1;
             output_q <= 32'h0000_0D11;
           end
-        end else if ((mode_q == MODE_POINTWISE_MUL1024) || (mode_q == MODE_POINTWISE_MUL1024_MONTY) || (mode_q == MODE_POLY_SUB1024)) begin
+        end else if ((mode_q == MODE_POINTWISE_MUL1024) || (mode_q == MODE_POINTWISE_MUL1024_MONTY) || (mode_q == MODE_POLY_SUB1024) || (mode_q == MODE_POINTWISE_MUL1024_MONTY_DMA)) begin
           // Iterative 1024-coefficient pointwise modular multiplication.
           // A is stored in pointwise_mem_q[0..1023].
           // B is stored in pointwise_mem_q[1024..2047].
           // C overwrites pointwise_mem_q[0..1023].
-            if (mode_q == MODE_POINTWISE_MUL1024_MONTY) begin
+            if (mode_q == MODE_POINTWISE_MUL1024_MONTY_DMA) begin
+              obi_window_mem_q[pointwise_idx_q] <= mq_montymul32(
+                obi_window_mem_q[pointwise_idx_q],
+                obi_window_mem_q[{1'b1, pointwise_idx_q}]
+              );
+            end else if (mode_q == MODE_POINTWISE_MUL1024_MONTY) begin
               pointwise_mem_q[pointwise_idx_q] <= mq_montymul32(
                 pointwise_mem_q[pointwise_idx_q],
                 pointwise_mem_q[{1'b1, pointwise_idx_q}]
@@ -515,7 +531,7 @@ module falcon_accelerator #(
           if (pointwise_idx_q == 10'd1023) begin
             busy_q   <= 1'b0;
             done_q   <= 1'b1;
-            output_q <= 32'h0000_0C11;
+            output_q <= (mode_q == MODE_POINTWISE_MUL1024_MONTY_DMA) ? 32'h0000_0D12 : 32'h0000_0C11;
           end else begin
             pointwise_idx_q <= pointwise_idx_q + 10'd1;
           end
