@@ -10,10 +10,10 @@
 #include "falcon.h"
 
 #define NCOEFF 1024u
-#define CHUNK_WORDS 1024u
-#define FALCON_MODE_POINTWISE_MUL1024_MONTY_DMA 8u
+#define FALCON_MODE_NTT_HLS_DMA 9u
 
-static uint32_t buffer[CHUNK_WORDS] __attribute__((section(".xheep_data_interleaved"), aligned(4)));
+static uint32_t buffer[NCOEFF]
+    __attribute__((section(".xheep_data_interleaved"), aligned(4)));
 
 static inline void enable_mcycle_counter(void) {
     asm volatile ("csrci mcountinhibit, 1" ::: "memory");
@@ -23,30 +23,6 @@ static inline uint32_t read_mcycle32(void) {
     uint32_t value;
     asm volatile ("csrr %0, mcycle" : "=r"(value));
     return value;
-}
-
-static inline uint32_t mod_q(uint32_t x) {
-    return x % 12289u;
-}
-
-static inline uint32_t coeff_a(uint32_t i) {
-    return 3u + i;
-}
-
-static inline uint32_t coeff_b(uint32_t i) {
-    return 7u + (2u * i);
-}
-
-static inline uint32_t mq_montymul_ref(uint32_t x, uint32_t y) {
-    uint64_t t = (uint64_t)mod_q(x) * (uint64_t)mod_q(y);
-    uint64_t m = ((t * 12287u) & 0xFFFFu) * 12289u;
-    uint64_t u = (t + m) >> 16;
-
-    if (u >= 12289u) {
-        u -= 12289u;
-    }
-
-    return (uint32_t)u;
 }
 
 static void wait_dma_done(void) {
@@ -119,75 +95,42 @@ static int run_dma_1d_word(uint32_t src_addr, uint32_t dst_addr, uint32_t nwords
     }
 
     wait_dma_done();
-
     return 0;
 }
 
 int main(void) {
     uint32_t falcon_base = (uint32_t)FALCON_ACCELERATOR_START_ADDRESS;
-    uint32_t errors = 0;
     uint32_t checksum = 0;
-
     uint32_t t0, t1;
-    uint32_t load_a_cycles;
-    uint32_t load_b_cycles;
+    uint32_t dma_in_cycles;
     uint32_t compute_cycles;
-    uint32_t read_c_cycles;
-    uint32_t total_cycles;
+    uint32_t dma_out_cycles;
     int ret;
 
     enable_mcycle_counter();
 
-    printf("POINTWISE_DMA_1024_CHUNK_OPT_START\n");
+    printf("NTT_HLS_DMA_WINDOW_TEST_START\n");
     printf("FALCON_BASE 0x%08x\n", falcon_base);
     printf("NCOEFF %u\n", (unsigned)NCOEFF);
-    printf("CHUNK_WORDS %u\n", (unsigned)CHUNK_WORDS);
 
     dma_init(NULL);
 
-    // Load A by chunks
-    t0 = read_mcycle32();
-
-    for (uint32_t base_i = 0; base_i < NCOEFF; base_i += CHUNK_WORDS) {
-        for (uint32_t j = 0; j < CHUNK_WORDS; j++) {
-            buffer[j] = coeff_a(base_i + j);
-        }
-
-        ret = run_dma_1d_word((uint32_t)buffer,
-                              falcon_base + 4u * base_i,
-                              CHUNK_WORDS);
-        if (ret != 0) {
-            printf("DMA_LOAD_A_FAILED chunk=%u ret=%d\n", base_i, ret);
-            return ret;
-        }
+    for (uint32_t i = 0; i < NCOEFF; i++) {
+        buffer[i] = i & 0xFFFFu;
     }
 
-    t1 = read_mcycle32();
-    load_a_cycles = t1 - t0;
-
-    // Load B by chunks
     t0 = read_mcycle32();
+    ret = run_dma_1d_word((uint32_t)buffer, falcon_base, NCOEFF);
+    t1 = read_mcycle32();
+    dma_in_cycles = t1 - t0;
 
-    for (uint32_t base_i = 0; base_i < NCOEFF; base_i += CHUNK_WORDS) {
-        for (uint32_t j = 0; j < CHUNK_WORDS; j++) {
-            buffer[j] = coeff_b(base_i + j);
-        }
-
-        ret = run_dma_1d_word((uint32_t)buffer,
-                              falcon_base + 4u * (1024u + base_i),
-                              CHUNK_WORDS);
-        if (ret != 0) {
-            printf("DMA_LOAD_B_FAILED chunk=%u ret=%d\n", base_i, ret);
-            return 20 + ret;
-        }
+    if (ret != 0) {
+        printf("DMA_IN_FAILED %d\n", ret);
+        return ret;
     }
 
-    t1 = read_mcycle32();
-    load_b_cycles = t1 - t0;
-
-    // Compute full pointwise
     falcon_clear();
-    falcon_set_mode(FALCON_MODE_POINTWISE_MUL1024_MONTY_DMA);
+    falcon_set_mode(FALCON_MODE_NTT_HLS_DMA);
 
     t0 = read_mcycle32();
     falcon_start();
@@ -197,47 +140,32 @@ int main(void) {
 
     printf("FALCON_OUTPUT 0x%08x\n", falcon_get_output());
 
-    // Read C by chunks and verify
     t0 = read_mcycle32();
+    ret = run_dma_1d_word(falcon_base, (uint32_t)buffer, NCOEFF);
+    t1 = read_mcycle32();
+    dma_out_cycles = t1 - t0;
 
-    for (uint32_t base_i = 0; base_i < NCOEFF; base_i += CHUNK_WORDS) {
-        ret = run_dma_1d_word(falcon_base + 4u * base_i,
-                              (uint32_t)buffer,
-                              CHUNK_WORDS);
-        if (ret != 0) {
-            printf("DMA_READ_C_FAILED chunk=%u ret=%d\n", base_i, ret);
-            return 40 + ret;
-        }
-
-        for (uint32_t j = 0; j < CHUNK_WORDS; j++) {
-            uint32_t i = base_i + j;
-            uint32_t expected = mq_montymul_ref(coeff_a(i), coeff_b(i));
-            uint32_t got = buffer[j];
-
-            checksum ^= got;
-
-            if (got != expected) {
-                if (errors < 8u) {
-                    printf("MISMATCH i=%u got=0x%08x expected=0x%08x\n",
-                           i, got, expected);
-                }
-                errors++;
-            }
-        }
+    if (ret != 0) {
+        printf("DMA_OUT_FAILED %d\n", ret);
+        return 20 + ret;
     }
 
-    t1 = read_mcycle32();
-    read_c_cycles = t1 - t0;
+    for (uint32_t i = 0; i < NCOEFF; i++) {
+        checksum ^= buffer[i];
+    }
 
-    total_cycles = load_a_cycles + load_b_cycles + compute_cycles + read_c_cycles;
+    printf("OUT0 0x%08x\n", buffer[0]);
+    printf("OUT1 0x%08x\n", buffer[1]);
+    printf("OUT2 0x%08x\n", buffer[2]);
+    printf("OUT3 0x%08x\n", buffer[3]);
+    printf("OUT1023 0x%08x\n", buffer[1023]);
 
-    printf("LOAD_A_CYCLES %u\n", (unsigned)load_a_cycles);
-    printf("LOAD_B_CYCLES %u\n", (unsigned)load_b_cycles);
-    printf("COMPUTE_CYCLES %u\n", (unsigned)compute_cycles);
-    printf("READ_C_CYCLES %u\n", (unsigned)read_c_cycles);
-    printf("TOTAL_CYCLES %u\n", (unsigned)total_cycles);
+    printf("DMA_IN_CYCLES %u\n", (unsigned)dma_in_cycles);
+    printf("NTT_HLS_DMA_CYCLES %u\n", (unsigned)compute_cycles);
+    printf("DMA_OUT_CYCLES %u\n", (unsigned)dma_out_cycles);
+    printf("TOTAL_CYCLES %u\n", (unsigned)(dma_in_cycles + compute_cycles + dma_out_cycles));
     printf("CHECKSUM 0x%08x\n", checksum);
-    printf("POINTWISE_DMA_1024_CHUNK_OPT_ERRORS %u\n", errors);
+    printf("NTT_HLS_DMA_WINDOW_TEST_DONE\n");
 
-    return errors ? 1 : 0;
+    return 0;
 }

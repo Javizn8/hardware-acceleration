@@ -542,19 +542,29 @@ module falcon_accelerator #(
         done_q      <= 1'b0;
         cycle_cnt_q <= 8'h0;
 
-        if ((mode_q == MODE_POINTWISE_MUL1024) || (mode_q == MODE_POINTWISE_MUL1024_MONTY) || (mode_q == MODE_POLY_SUB1024) || (mode_q == MODE_POINTWISE_MUL1024_MONTY_DMA)) begin
-          pointwise_idx_q    <= 10'h0;
-        dma_pw_state_q     <= DMA_PW_IDLE;
-        dma_copy_idx_q     <= 11'h0;
-        ntt_dma_state_q    <= NTT_DMA_IDLE;
-        ntt_dma_word_idx_q <= 9'h0;
-        end
+          if ((mode_q == MODE_POINTWISE_MUL1024) ||
+              (mode_q == MODE_POINTWISE_MUL1024_MONTY) ||
+              (mode_q == MODE_POLY_SUB1024) ||
+              (mode_q == MODE_POINTWISE_MUL1024_MONTY_DMA)) begin
+            pointwise_idx_q <= 10'h0;
+            dma_pw_state_q  <= DMA_PW_IDLE;
+            dma_copy_idx_q  <= 11'h0;
+          end else if (mode_q == MODE_NTT_HLS_DMA) begin
+            ntt_dma_state_q    <= NTT_DMA_COPY_IN;
+            ntt_dma_word_idx_q <= 9'h0;
+          end
+
       end
 
       // Operation completion
       if (busy_q) begin
         if (mode_q == MODE_NTT_HLS_DMA) begin
           unique case (ntt_dma_state_q)
+            NTT_DMA_IDLE: begin
+              ntt_dma_state_q    <= NTT_DMA_COPY_IN;
+              ntt_dma_word_idx_q <= 9'h0;
+            end
+
             NTT_DMA_COPY_IN: begin
               if (ntt_dma_word_idx_q == 9'd511) begin
                 ntt_dma_word_idx_q <= 9'h0;
