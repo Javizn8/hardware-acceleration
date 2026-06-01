@@ -154,9 +154,10 @@ module falcon_accelerator #(
   logic [31:0] hls_ntt_dma_word_wdata;
   logic [31:0] hls_ntt_dma_word_rdata;
 
-  logic [2:0] ntt_dma_state_q;
-  logic [8:0] ntt_dma_word_idx_q;
-  logic       hls_ntt_dma_start;
+  logic [2:0]  ntt_dma_state_q;
+  logic [8:0]  ntt_dma_word_idx_q;
+  logic [10:0] ntt_dma_base_q;
+  logic        hls_ntt_dma_start;
 
   falcon_ntt_hls_wrapper u_falcon_ntt_hls_wrapper (
   .clk_i         (clk_i),
@@ -192,9 +193,10 @@ module falcon_accelerator #(
   logic [31:0] hls_intt_dma_word_wdata;
   logic [31:0] hls_intt_dma_word_rdata;
 
-  logic [2:0] intt_dma_state_q;
-  logic [8:0] intt_dma_word_idx_q;
-  logic       hls_intt_dma_start;
+  logic [2:0]  intt_dma_state_q;
+  logic [8:0]  intt_dma_word_idx_q;
+  logic [10:0] intt_dma_base_q;
+  logic        hls_intt_dma_start;
 
   falcon_intt_hls_wrapper u_falcon_intt_hls_wrapper (
   .clk_i         (clk_i),
@@ -432,8 +434,8 @@ module falcon_accelerator #(
           hls_ntt_dma_word_we    = 1'b1;
           hls_ntt_dma_word_index = ntt_dma_word_idx_q;
           hls_ntt_dma_word_wdata = {
-            obi_window_mem_q[{ntt_dma_word_idx_q, 1'b1}][15:0],
-            obi_window_mem_q[{ntt_dma_word_idx_q, 1'b0}][15:0]
+            obi_window_mem_q[ntt_dma_base_q + {ntt_dma_word_idx_q, 1'b1}][15:0],
+            obi_window_mem_q[ntt_dma_base_q + {ntt_dma_word_idx_q, 1'b0}][15:0]
           };
         end
 
@@ -466,8 +468,8 @@ module falcon_accelerator #(
           hls_intt_dma_word_we    = 1'b1;
           hls_intt_dma_word_index = intt_dma_word_idx_q;
           hls_intt_dma_word_wdata = {
-            obi_window_mem_q[{intt_dma_word_idx_q, 1'b1}][15:0],
-            obi_window_mem_q[{intt_dma_word_idx_q, 1'b0}][15:0]
+            obi_window_mem_q[intt_dma_base_q + {intt_dma_word_idx_q, 1'b1}][15:0],
+            obi_window_mem_q[intt_dma_base_q + {intt_dma_word_idx_q, 1'b0}][15:0]
           };
         end
 
@@ -584,9 +586,11 @@ module falcon_accelerator #(
           end else if (mode_q == MODE_NTT_HLS_DMA) begin
             ntt_dma_state_q    <= NTT_DMA_COPY_IN;
             ntt_dma_word_idx_q <= 9'h0;
+            ntt_dma_base_q     <= input_q[10:0];
           end else if (mode_q == MODE_INTT_HLS_DMA) begin
             intt_dma_state_q    <= NTT_DMA_COPY_IN;
             intt_dma_word_idx_q <= 9'h0;
+            intt_dma_base_q     <= input_q[10:0];
           end
 
       end
@@ -621,8 +625,8 @@ module falcon_accelerator #(
             end
 
             NTT_DMA_COPY_OUT: begin
-              obi_window_mem_q[{ntt_dma_word_idx_q, 1'b0}] <= {16'h0000, hls_ntt_dma_word_rdata[15:0]};
-              obi_window_mem_q[{ntt_dma_word_idx_q, 1'b1}] <= {16'h0000, hls_ntt_dma_word_rdata[31:16]};
+              obi_window_mem_q[ntt_dma_base_q + {ntt_dma_word_idx_q, 1'b0}] <= {16'h0000, hls_ntt_dma_word_rdata[15:0]};
+              obi_window_mem_q[ntt_dma_base_q + {ntt_dma_word_idx_q, 1'b1}] <= {16'h0000, hls_ntt_dma_word_rdata[31:16]};
 
               if (ntt_dma_word_idx_q == 9'd511) begin
                 ntt_dma_state_q <= NTT_DMA_IDLE;
@@ -669,8 +673,8 @@ module falcon_accelerator #(
               end
 
               NTT_DMA_COPY_OUT: begin
-                obi_window_mem_q[{intt_dma_word_idx_q, 1'b0}] <= {16'h0000, hls_intt_dma_word_rdata[15:0]};
-                obi_window_mem_q[{intt_dma_word_idx_q, 1'b1}] <= {16'h0000, hls_intt_dma_word_rdata[31:16]};
+                obi_window_mem_q[intt_dma_base_q + {intt_dma_word_idx_q, 1'b0}] <= {16'h0000, hls_intt_dma_word_rdata[15:0]};
+                obi_window_mem_q[intt_dma_base_q + {intt_dma_word_idx_q, 1'b1}] <= {16'h0000, hls_intt_dma_word_rdata[31:16]};
 
                 if (intt_dma_word_idx_q == 9'd511) begin
                   intt_dma_state_q <= NTT_DMA_IDLE;

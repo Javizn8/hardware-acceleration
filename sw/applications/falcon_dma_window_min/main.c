@@ -10,9 +10,18 @@
 #include "falcon.h"
 
 #define NCOEFF 1024u
-#define FALCON_MODE_INTT_HLS_DMA 10u
 
-static uint32_t buffer[NCOEFF]
+#define FALCON_MODE_NTT_HLS_DMA                  9u
+#define FALCON_MODE_INTT_HLS_DMA                 10u
+#define FALCON_MODE_POINTWISE_MUL1024_MONTY_DMA  8u
+
+static uint32_t buffer_a[NCOEFF]
+    __attribute__((section(".xheep_data_interleaved"), aligned(4)));
+
+static uint32_t buffer_b[NCOEFF]
+    __attribute__((section(".xheep_data_interleaved"), aligned(4)));
+
+static uint32_t buffer_c[NCOEFF]
     __attribute__((section(".xheep_data_interleaved"), aligned(4)));
 
 static inline void enable_mcycle_counter(void) {
@@ -98,74 +107,129 @@ static int run_dma_1d_word(uint32_t src_addr, uint32_t dst_addr, uint32_t nwords
     return 0;
 }
 
+static void falcon_run_mode_base(uint32_t mode, uint32_t base_words) {
+    falcon_clear();
+    falcon_set_mode(mode);
+    falcon_set_input(base_words);
+    falcon_start();
+    falcon_wait_done();
+}
+
+static uint32_t coeff_a(uint32_t i) {
+    return (3u + i) & 0xFFFFu;
+}
+
+static uint32_t coeff_b(uint32_t i) {
+    return (7u + (2u * i)) & 0xFFFFu;
+}
+
 int main(void) {
-    uint32_t falcon_base = (uint32_t)FALCON_ACCELERATOR_START_ADDRESS;
-    uint32_t checksum = 0;
+    const uint32_t falcon_base = (uint32_t)FALCON_ACCELERATOR_START_ADDRESS;
+    const uint32_t falcon_base_a = falcon_base + (0u * 4u);
+    const uint32_t falcon_base_b = falcon_base + (1024u * 4u);
+
     uint32_t t0, t1;
-    uint32_t dma_in_cycles;
-    uint32_t compute_cycles;
-    uint32_t dma_out_cycles;
+    uint32_t load_a_cycles;
+    uint32_t ntt_a_cycles;
+    uint32_t load_b_cycles;
+    uint32_t ntt_b_cycles;
+    uint32_t pointwise_cycles;
+    uint32_t intt_cycles;
+    uint32_t read_c_cycles;
+    uint32_t total_cycles;
+    uint32_t checksum = 0;
     int ret;
 
     enable_mcycle_counter();
 
-    printf("INTT_HLS_DMA_WINDOW_TEST_START\n");
+    printf("FALCON_FULL_DMA_PIPELINE_START\n");
     printf("FALCON_BASE 0x%08x\n", falcon_base);
     printf("NCOEFF %u\n", (unsigned)NCOEFF);
 
     dma_init(NULL);
 
     for (uint32_t i = 0; i < NCOEFF; i++) {
-        buffer[i] = i & 0xFFFFu;
+        buffer_a[i] = coeff_a(i);
+        buffer_b[i] = coeff_b(i);
+        buffer_c[i] = 0;
     }
 
-    t0 = read_mcycle32();
-    ret = run_dma_1d_word((uint32_t)buffer, falcon_base, NCOEFF);
-    t1 = read_mcycle32();
-    dma_in_cycles = t1 - t0;
+    uint32_t total_start = read_mcycle32();
 
+    t0 = read_mcycle32();
+    ret = run_dma_1d_word((uint32_t)buffer_a, falcon_base_a, NCOEFF);
+    t1 = read_mcycle32();
+    load_a_cycles = t1 - t0;
     if (ret != 0) {
-        printf("DMA_IN_FAILED %d\n", ret);
+        printf("DMA_LOAD_A_FAILED %d\n", ret);
         return ret;
     }
 
-    falcon_clear();
-    falcon_set_mode(FALCON_MODE_INTT_HLS_DMA);
+    t0 = read_mcycle32();
+    falcon_run_mode_base(FALCON_MODE_NTT_HLS_DMA, 0u);
+    t1 = read_mcycle32();
+    ntt_a_cycles = t1 - t0;
+    printf("NTT_A_OUTPUT 0x%08x\n", falcon_get_output());
 
     t0 = read_mcycle32();
-    falcon_start();
-    falcon_wait_done();
+    ret = run_dma_1d_word((uint32_t)buffer_b, falcon_base_b, NCOEFF);
     t1 = read_mcycle32();
-    compute_cycles = t1 - t0;
-
-    printf("FALCON_OUTPUT 0x%08x\n", falcon_get_output());
-
-    t0 = read_mcycle32();
-    ret = run_dma_1d_word(falcon_base, (uint32_t)buffer, NCOEFF);
-    t1 = read_mcycle32();
-    dma_out_cycles = t1 - t0;
-
+    load_b_cycles = t1 - t0;
     if (ret != 0) {
-        printf("DMA_OUT_FAILED %d\n", ret);
+        printf("DMA_LOAD_B_FAILED %d\n", ret);
         return 20 + ret;
     }
 
-    for (uint32_t i = 0; i < NCOEFF; i++) {
-        checksum ^= buffer[i];
+    t0 = read_mcycle32();
+    falcon_run_mode_base(FALCON_MODE_NTT_HLS_DMA, 1024u);
+    t1 = read_mcycle32();
+    ntt_b_cycles = t1 - t0;
+    printf("NTT_B_OUTPUT 0x%08x\n", falcon_get_output());
+
+    t0 = read_mcycle32();
+    falcon_run_mode_base(FALCON_MODE_POINTWISE_MUL1024_MONTY_DMA, 0u);
+    t1 = read_mcycle32();
+    pointwise_cycles = t1 - t0;
+    printf("POINTWISE_OUTPUT 0x%08x\n", falcon_get_output());
+
+    t0 = read_mcycle32();
+    falcon_run_mode_base(FALCON_MODE_INTT_HLS_DMA, 0u);
+    t1 = read_mcycle32();
+    intt_cycles = t1 - t0;
+    printf("INTT_OUTPUT 0x%08x\n", falcon_get_output());
+
+    t0 = read_mcycle32();
+    ret = run_dma_1d_word(falcon_base_a, (uint32_t)buffer_c, NCOEFF);
+    t1 = read_mcycle32();
+    read_c_cycles = t1 - t0;
+    if (ret != 0) {
+        printf("DMA_READ_C_FAILED %d\n", ret);
+        return 40 + ret;
     }
 
-    printf("OUT0 0x%08x\n", buffer[0]);
-    printf("OUT1 0x%08x\n", buffer[1]);
-    printf("OUT2 0x%08x\n", buffer[2]);
-    printf("OUT3 0x%08x\n", buffer[3]);
-    printf("OUT1023 0x%08x\n", buffer[1023]);
+    uint32_t total_end = read_mcycle32();
+    total_cycles = total_end - total_start;
 
-    printf("DMA_IN_CYCLES %u\n", (unsigned)dma_in_cycles);
-    printf("INTT_HLS_DMA_CYCLES %u\n", (unsigned)compute_cycles);
-    printf("DMA_OUT_CYCLES %u\n", (unsigned)dma_out_cycles);
-    printf("TOTAL_CYCLES %u\n", (unsigned)(dma_in_cycles + compute_cycles + dma_out_cycles));
+    for (uint32_t i = 0; i < NCOEFF; i++) {
+        checksum ^= buffer_c[i];
+    }
+
+    printf("C0 0x%08x\n", buffer_c[0]);
+    printf("C1 0x%08x\n", buffer_c[1]);
+    printf("C2 0x%08x\n", buffer_c[2]);
+    printf("C3 0x%08x\n", buffer_c[3]);
+    printf("C1023 0x%08x\n", buffer_c[1023]);
+
+    printf("DMA_LOAD_A_CYCLES %u\n", (unsigned)load_a_cycles);
+    printf("NTT_A_CYCLES %u\n", (unsigned)ntt_a_cycles);
+    printf("DMA_LOAD_B_CYCLES %u\n", (unsigned)load_b_cycles);
+    printf("NTT_B_CYCLES %u\n", (unsigned)ntt_b_cycles);
+    printf("POINTWISE_CYCLES %u\n", (unsigned)pointwise_cycles);
+    printf("INTT_CYCLES %u\n", (unsigned)intt_cycles);
+    printf("DMA_READ_C_CYCLES %u\n", (unsigned)read_c_cycles);
+    printf("TOTAL_CYCLES %u\n", (unsigned)total_cycles);
     printf("CHECKSUM 0x%08x\n", checksum);
-    printf("INTT_HLS_DMA_WINDOW_TEST_DONE\n");
+    printf("FALCON_FULL_DMA_PIPELINE_DONE\n");
 
     return 0;
 }
