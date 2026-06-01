@@ -10,7 +10,7 @@
 #include "falcon.h"
 
 #define NCOEFF 1024u
-#define FALCON_MODE_NTT_HLS_DMA 9u
+#define FALCON_MODE_INTT_HLS_DMA 10u
 
 static uint32_t buffer[NCOEFF]
     __attribute__((section(".xheep_data_interleaved"), aligned(4)));
@@ -109,7 +109,7 @@ int main(void) {
 
     enable_mcycle_counter();
 
-    printf("NTT_HLS_DMA_WINDOW_TEST_START\n");
+    printf("INTT_HLS_DMA_WINDOW_TEST_START\n");
     printf("FALCON_BASE 0x%08x\n", falcon_base);
     printf("NCOEFF %u\n", (unsigned)NCOEFF);
 
@@ -130,7 +130,7 @@ int main(void) {
     }
 
     falcon_clear();
-    falcon_set_mode(FALCON_MODE_NTT_HLS_DMA);
+    falcon_set_mode(FALCON_MODE_INTT_HLS_DMA);
 
     t0 = read_mcycle32();
     falcon_start();
@@ -161,11 +161,11 @@ int main(void) {
     printf("OUT1023 0x%08x\n", buffer[1023]);
 
     printf("DMA_IN_CYCLES %u\n", (unsigned)dma_in_cycles);
-    printf("NTT_HLS_DMA_CYCLES %u\n", (unsigned)compute_cycles);
+    printf("INTT_HLS_DMA_CYCLES %u\n", (unsigned)compute_cycles);
     printf("DMA_OUT_CYCLES %u\n", (unsigned)dma_out_cycles);
     printf("TOTAL_CYCLES %u\n", (unsigned)(dma_in_cycles + compute_cycles + dma_out_cycles));
     printf("CHECKSUM 0x%08x\n", checksum);
-    printf("NTT_HLS_DMA_WINDOW_TEST_DONE\n");
+    printf("INTT_HLS_DMA_WINDOW_TEST_DONE\n");
 
     return 0;
 }

@@ -62,6 +62,7 @@ module falcon_accelerator #(
   localparam logic [31:0] MODE_POINTWISE_MUL1024_MONTY = 32'd6;
   localparam logic [31:0] MODE_POINTWISE_MUL1024_MONTY_DMA = 32'd8;
   localparam logic [31:0] MODE_NTT_HLS_DMA                 = 32'd9;
+  localparam logic [31:0] MODE_INTT_HLS_DMA                = 32'd10;
   localparam logic [31:0] MODE_POLY_SUB1024           = 32'd7;
 
   // Falcon parameters
@@ -191,9 +192,9 @@ module falcon_accelerator #(
   logic [31:0] hls_intt_dma_word_wdata;
   logic [31:0] hls_intt_dma_word_rdata;
 
-  assign hls_intt_dma_word_we    = 1'b0;
-  assign hls_intt_dma_word_index = 9'h0;
-  assign hls_intt_dma_word_wdata = 32'h0;
+  logic [2:0] intt_dma_state_q;
+  logic [8:0] intt_dma_word_idx_q;
+  logic       hls_intt_dma_start;
 
   falcon_intt_hls_wrapper u_falcon_intt_hls_wrapper (
   .clk_i         (clk_i),
@@ -382,7 +383,7 @@ module falcon_accelerator #(
   // HLS NTT start pulse and debug memory write path
   // --------------------------------------------------------------------------
   assign hls_ntt_start  = (start_pulse && !busy_q && (mode_q == MODE_NTT_HLS)) || hls_ntt_dma_start;
-  assign hls_intt_start = start_pulse && !busy_q && (mode_q == MODE_INTT_HLS);
+  assign hls_intt_start = (start_pulse && !busy_q && (mode_q == MODE_INTT_HLS)) || hls_intt_dma_start;
 
   logic hls_ntt_debug_we_reg;
   logic hls_ntt_debug_we_obi;
@@ -453,6 +454,37 @@ module falcon_accelerator #(
   // --------------------------------------------------------------------------
   // Main accelerator FSM
   // --------------------------------------------------------------------------
+  always_comb begin
+    hls_intt_dma_word_we    = 1'b0;
+    hls_intt_dma_word_index = intt_dma_word_idx_q;
+    hls_intt_dma_word_wdata = 32'h0;
+    hls_intt_dma_start      = 1'b0;
+
+    if (busy_q && (mode_q == MODE_INTT_HLS_DMA)) begin
+      unique case (intt_dma_state_q)
+        NTT_DMA_COPY_IN: begin
+          hls_intt_dma_word_we    = 1'b1;
+          hls_intt_dma_word_index = intt_dma_word_idx_q;
+          hls_intt_dma_word_wdata = {
+            obi_window_mem_q[{intt_dma_word_idx_q, 1'b1}][15:0],
+            obi_window_mem_q[{intt_dma_word_idx_q, 1'b0}][15:0]
+          };
+        end
+
+        NTT_DMA_COPY_OUT: begin
+          hls_intt_dma_word_index = intt_dma_word_idx_q;
+        end
+
+        NTT_DMA_RUN_START: begin
+          hls_intt_dma_start = 1'b1;
+        end
+
+        default: begin
+        end
+      endcase
+    end
+  end
+
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       mode_q       <= MODE_DUMMY;
@@ -552,6 +584,9 @@ module falcon_accelerator #(
           end else if (mode_q == MODE_NTT_HLS_DMA) begin
             ntt_dma_state_q    <= NTT_DMA_COPY_IN;
             ntt_dma_word_idx_q <= 9'h0;
+          end else if (mode_q == MODE_INTT_HLS_DMA) begin
+            intt_dma_state_q    <= NTT_DMA_COPY_IN;
+            intt_dma_word_idx_q <= 9'h0;
           end
 
       end
@@ -606,6 +641,54 @@ module falcon_accelerator #(
               output_q        <= 32'hBAD0_0A12;
             end
           endcase
+          end else if (mode_q == MODE_INTT_HLS_DMA) begin
+            unique case (intt_dma_state_q)
+              NTT_DMA_IDLE: begin
+                intt_dma_state_q    <= NTT_DMA_COPY_IN;
+                intt_dma_word_idx_q <= 9'h0;
+              end
+
+              NTT_DMA_COPY_IN: begin
+                if (intt_dma_word_idx_q == 9'd511) begin
+                  intt_dma_word_idx_q <= 9'h0;
+                  intt_dma_state_q    <= NTT_DMA_RUN_START;
+                end else begin
+                  intt_dma_word_idx_q <= intt_dma_word_idx_q + 9'd1;
+                end
+              end
+
+              NTT_DMA_RUN_START: begin
+                intt_dma_state_q <= NTT_DMA_RUN_WAIT;
+              end
+
+              NTT_DMA_RUN_WAIT: begin
+                if (hls_intt_done) begin
+                  intt_dma_word_idx_q <= 9'h0;
+                  intt_dma_state_q    <= NTT_DMA_COPY_OUT;
+                end
+              end
+
+              NTT_DMA_COPY_OUT: begin
+                obi_window_mem_q[{intt_dma_word_idx_q, 1'b0}] <= {16'h0000, hls_intt_dma_word_rdata[15:0]};
+                obi_window_mem_q[{intt_dma_word_idx_q, 1'b1}] <= {16'h0000, hls_intt_dma_word_rdata[31:16]};
+
+                if (intt_dma_word_idx_q == 9'd511) begin
+                  intt_dma_state_q <= NTT_DMA_IDLE;
+                  busy_q           <= 1'b0;
+                  done_q           <= 1'b1;
+                  output_q         <= 32'h0000_0D12;
+                end else begin
+                  intt_dma_word_idx_q <= intt_dma_word_idx_q + 9'd1;
+                end
+              end
+
+              default: begin
+                intt_dma_state_q <= NTT_DMA_IDLE;
+                busy_q           <= 1'b0;
+                done_q           <= 1'b1;
+                output_q         <= 32'hBAD0_0D12;
+              end
+            endcase
         end else if (mode_q == MODE_NTT_HLS) begin
           // Experimental HLS NTT mode: completion is driven by the HLS wrapper.
           if (hls_ntt_done) begin
