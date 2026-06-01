@@ -141,17 +141,30 @@ module falcon_accelerator #(
   logic [31:0] hls_ntt_debug_wdata;
   logic [31:0] hls_ntt_debug_rdata;
 
+  logic        hls_ntt_dma_word_we;
+  logic [8:0]  hls_ntt_dma_word_index;
+  logic [31:0] hls_ntt_dma_word_wdata;
+  logic [31:0] hls_ntt_dma_word_rdata;
+
+  assign hls_ntt_dma_word_we    = 1'b0;
+  assign hls_ntt_dma_word_index = 9'h0;
+  assign hls_ntt_dma_word_wdata = 32'h0;
+
   falcon_ntt_hls_wrapper u_falcon_ntt_hls_wrapper (
   .clk_i         (clk_i),
   .rst_ni        (rst_ni),
   .start_i       (hls_ntt_start),
   .done_o        (hls_ntt_done),
   .busy_o        (hls_ntt_busy),
-  .debug_we_i    (hls_ntt_debug_we),
-  .debug_index_i (data_index_q[9:0]),
-  .debug_wdata_i (hls_ntt_debug_wdata),
-  .debug_rdata_o (hls_ntt_debug_rdata),
-  .interrupt_o   (hls_ntt_interrupt),
+  .debug_we_i       (hls_ntt_debug_we),
+  .debug_index_i    (data_index_q[9:0]),
+  .debug_wdata_i    (hls_ntt_debug_wdata),
+  .debug_rdata_o    (hls_ntt_debug_rdata),
+  .dma_word_we_i    (hls_ntt_dma_word_we),
+  .dma_word_index_i (hls_ntt_dma_word_index),
+  .dma_word_wdata_i (hls_ntt_dma_word_wdata),
+  .dma_word_rdata_o (hls_ntt_dma_word_rdata),
+  .interrupt_o      (hls_ntt_interrupt),
   .hls_present_o (hls_ntt_present)
   );
 
@@ -166,17 +179,30 @@ module falcon_accelerator #(
   logic [31:0] hls_intt_debug_wdata;
   logic [31:0] hls_intt_debug_rdata;
 
+  logic        hls_intt_dma_word_we;
+  logic [8:0]  hls_intt_dma_word_index;
+  logic [31:0] hls_intt_dma_word_wdata;
+  logic [31:0] hls_intt_dma_word_rdata;
+
+  assign hls_intt_dma_word_we    = 1'b0;
+  assign hls_intt_dma_word_index = 9'h0;
+  assign hls_intt_dma_word_wdata = 32'h0;
+
   falcon_intt_hls_wrapper u_falcon_intt_hls_wrapper (
   .clk_i         (clk_i),
   .rst_ni        (rst_ni),
   .start_i       (hls_intt_start),
   .done_o        (hls_intt_done),
   .busy_o        (hls_intt_busy),
-  .debug_we_i    (hls_intt_debug_we),
-  .debug_index_i (data_index_q[9:0]),
-  .debug_wdata_i (hls_intt_debug_wdata),
-  .debug_rdata_o (hls_intt_debug_rdata),
-  .interrupt_o   (hls_intt_interrupt),
+  .debug_we_i       (hls_intt_debug_we),
+  .debug_index_i    (data_index_q[9:0]),
+  .debug_wdata_i    (hls_intt_debug_wdata),
+  .debug_rdata_o    (hls_intt_debug_rdata),
+  .dma_word_we_i    (hls_intt_dma_word_we),
+  .dma_word_index_i (hls_intt_dma_word_index),
+  .dma_word_wdata_i (hls_intt_dma_word_wdata),
+  .dma_word_rdata_o (hls_intt_dma_word_rdata),
+  .interrupt_o      (hls_intt_interrupt),
   .hls_present_o (hls_intt_present)
   );
 

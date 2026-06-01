@@ -30,6 +30,11 @@ module falcon_ntt_hls_wrapper (
   input  logic [31:0] debug_wdata_i,
   output logic [31:0] debug_rdata_o,
 
+  input  logic        dma_word_we_i,
+  input  logic [8:0]  dma_word_index_i,
+  input  logic [31:0] dma_word_wdata_i,
+  output logic [31:0] dma_word_rdata_o,
+
   output logic interrupt_o,
   output logic hls_present_o
 );
@@ -65,6 +70,8 @@ module falcon_ntt_hls_wrapper (
       debug_rdata_o = {16'h0000, hls_mem_q[debug_word_index][15:0]};
     end
   end
+
+  assign dma_word_rdata_o = hls_mem_q[dma_word_index_i];
 
   // --------------------------------------------------------------------------
   // AXI-Lite control interface signals
@@ -358,7 +365,11 @@ module falcon_ntt_hls_wrapper (
       // Debug/software memory write path.
       // Expose a coefficient-indexed view to software while the HLS AXI memory
       // stores two 16-bit coefficients per 32-bit word.
-      if (debug_we_i) begin
+      if (dma_word_we_i) begin
+
+        hls_mem_q[dma_word_index_i] <= dma_word_wdata_i;
+
+      end else if (debug_we_i) begin
         if (debug_coeff_high) begin
           hls_mem_q[debug_word_index] <= {
             debug_wdata_i[15:0],
