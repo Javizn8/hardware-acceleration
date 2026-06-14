@@ -343,8 +343,21 @@ module gr_heep (
     assign heep_peripheral_rsp = '0;
   % endif
 
-  assign hw_fifo_done = '0;
-  assign hw_fifo_rsp = '0;
+  // DMA HW FIFO test accelerator from professor example.
+  single_channel_dma_test single_channel_dma_test_i (
+    .clk_i         (clk_in_x),
+    .rst_ni        (rst_nin_sync),
+    .fifo_req_done (hw_fifo_done[0]),
+    .fifo_req_i    (hw_fifo_req[0]),
+    .fifo_resp_o   (hw_fifo_rsp[0])
+  );
+
+  // Remaining DMA HW FIFO channels are unused in this experiment.
+  if (core_v_mini_mcu_pkg::DMA_CH_NUM > 1) begin : gen_unused_hw_fifo_channels
+    assign hw_fifo_done[core_v_mini_mcu_pkg::DMA_CH_NUM-1:1] = '0;
+    assign hw_fifo_rsp [core_v_mini_mcu_pkg::DMA_CH_NUM-1:1] = '0;
+  end
+
   assign ext_dma_slot_tx = '0;
   assign ext_dma_slot_rx = '0;
   % if (gr_heep["ext_interrupts"] == 0):

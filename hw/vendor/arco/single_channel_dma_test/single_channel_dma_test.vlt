@@ -1,0 +1,4 @@
+`verilator_config
+
+lint_off -rule SYNCASYNCNET -file "*single_channel_dma_test*"
+lint_off -rule UNUSED -file "*single_channel_dma_test*" -match "Bits of signal are not used: 'fifo_req_i'[32]"

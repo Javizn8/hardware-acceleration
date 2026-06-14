@@ -1,0 +1,18 @@
+CAPI=2:
+
+name: arco:ip:single_channel_dma_test
+description: Placeholder for dma hardware fifo.
+
+filesets:
+  rtl:
+    files:
+    - rtl/dma_fifo_pkg.sv
+    - rtl/single_channel_dma_test.sv
+    - single_channel_dma_test.vlt : {file_type: vlt}
+    file_type: systemVerilogSource
+
+targets:
+  default: 
+    filesets:
+    - rtl
+    toplevel: single_channel_dma_test

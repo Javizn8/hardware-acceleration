@@ -11,6 +11,7 @@ filesets:
   files_rtl_generic:
     depend:
     - x-heep::packages
+    - arco:ip:single_channel_dma_test
     - x-heep:ip:pad_control
     - openhwgroup.org:systems:core-v-mini-mcu
     - polito:isa-lab:cnt
