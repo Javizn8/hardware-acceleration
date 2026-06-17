@@ -9,20 +9,22 @@
 static uint32_t input_data[TRANSACTION_SIZE];
 static uint32_t output_data[TRANSACTION_SIZE];
 
-static inline uint64_t read_mcycle64(void) {
-    uint32_t lo, hi, hi2;
-    do {
-        asm volatile ("csrr %0, mcycleh" : "=r"(hi));
-        asm volatile ("csrr %0, mcycle"  : "=r"(lo));
-        asm volatile ("csrr %0, mcycleh" : "=r"(hi2));
-    } while (hi != hi2);
-    return ((uint64_t)hi << 32) | lo;
+
+static inline void enable_mcycle_counter(void) {
+    asm volatile ("csrw 0x320, zero");
+}
+
+static inline uint32_t read_mcycle32(void) {
+    uint32_t value;
+    asm volatile ("csrr %0, mcycle" : "=r"(value));
+    return value;
 }
 
 int main(void) {
     printf("FIFO_DMA_PROF_START\n");
     printf("DMA_HW_FIFO_MODE %d\n", DMA_HW_FIFO_MODE);
     printf("NWORDS %u\n", (unsigned)TRANSACTION_SIZE);
+    enable_mcycle_counter();
 
     for (uint32_t i = 0; i < TRANSACTION_SIZE; i++) {
         input_data[i] = i + 1;
@@ -66,14 +68,14 @@ int main(void) {
 
     dma_config_flags_t res;
 
-    uint64_t t0 = read_mcycle64();
+    uint32_t t0 = read_mcycle32();
 
     res = dma_validate_transaction(
         &trans,
         DMA_ENABLE_REALIGN,
         DMA_PERFORM_CHECKS_INTEGRITY
     );
-    uint64_t t_validate = read_mcycle64();
+    uint32_t t_validate = read_mcycle32();
 
     printf("DMA_VALIDATE_FLAGS %u\n", (unsigned)res);
 
@@ -83,7 +85,7 @@ int main(void) {
     }
 
     res = dma_load_transaction(&trans);
-    uint64_t t_load = read_mcycle64();
+    uint32_t t_load = read_mcycle32();
 
     printf("DMA_LOAD_FLAGS %u\n", (unsigned)res);
 
@@ -93,7 +95,7 @@ int main(void) {
     }
 
     res = dma_launch(&trans);
-    uint64_t t_done = read_mcycle64();
+    uint32_t t_done = read_mcycle32();
 
     printf("DMA_LAUNCH_FLAGS %u\n", (unsigned)res);
 
