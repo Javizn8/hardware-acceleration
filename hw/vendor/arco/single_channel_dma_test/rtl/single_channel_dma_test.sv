@@ -72,7 +72,7 @@ module single_channel_dma_test (
   );
 
     //assign hw_fifo_req_done = done;
-    assign fifo_req_done = 1'b1;
+    assign fifo_req_done = ~fifo_resp_o.empty;
 
 
 endmodule

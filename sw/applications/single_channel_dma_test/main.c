@@ -1,100 +1,140 @@
 #include <stdio.h>
+#include <stdint.h>
+
 #include "dma.h"
 #include "hart.h"
 
-/* =====================================================================
- * EXAMPLE 1: SINGLE CHANNEL CONFIGURATION
- * =====================================================================
- * 
- * One DMA channel handles both:
- * - Input: Memory → Accelerator Input FIFO
- * - Output: Accelerator Output FIFO → Memory
- * 
- * Best for: Simple applications, area-constrained designs
- */
+#define TRANSACTION_SIZE 32
 
-// Define source and destination memory regions (must be globally declared)
-static uint32_t input_data[32];      // Input to accelerator
-static uint32_t output_data[32];     // Output from accelerator
-static const uint32_t TRANSACTION_SIZE = 32; // 32 words
+static uint32_t input_data[TRANSACTION_SIZE];
+static uint32_t output_data[TRANSACTION_SIZE];
 
-/**
- * Single Channel Example: Basic accelerator usage
- * The DMA reads from input_data, pushes to accelerator input FIFO,
- * accelerator processes, DMA pops from output FIFO and writes to output_data
- */
-void main(void) {
-    printf("SINGLE_CHANNEL_DMA_TEST_START\n");
-    for (int i = 0; i < 32; i++) {
-        input_data[i] = i + 1; // Initialize input data (1 to 32)
-        output_data[i] = 0;    // Clear output data
+static inline uint64_t read_mcycle64(void) {
+    uint32_t lo, hi, hi2;
+    do {
+        asm volatile ("csrr %0, mcycleh" : "=r"(hi));
+        asm volatile ("csrr %0, mcycle"  : "=r"(lo));
+        asm volatile ("csrr %0, mcycleh" : "=r"(hi2));
+    } while (hi != hi2);
+    return ((uint64_t)hi << 32) | lo;
+}
+
+int main(void) {
+    printf("FIFO_DMA_PROF_START\n");
+    printf("DMA_HW_FIFO_MODE %d\n", DMA_HW_FIFO_MODE);
+    printf("NWORDS %u\n", (unsigned)TRANSACTION_SIZE);
+
+    for (uint32_t i = 0; i < TRANSACTION_SIZE; i++) {
+        input_data[i] = i + 1;
+        output_data[i] = 0;
     }
-    
-    dma_init(NULL);  // Initialize DMA subsystem
-    
-    // ===== STEP 1: Define DMA Targets =====
-    
-    // Source target: input memory region
+
+    dma_init(NULL);
+
     static dma_target_t src_target = {
         .ptr = (uint8_t *)input_data,
-        .inc_d1_du = 1,              // Increment by 1 data unit (word) after each read
-        .type = DMA_DATA_TYPE_WORD,  // 32-bit words
-        .trig = DMA_TRIG_MEMORY,     // Reading from memory
+        .inc_d1_du = 1,
+        .type = DMA_DATA_TYPE_WORD,
+        .trig = DMA_TRIG_MEMORY,
     };
-    
-    // Destination target: output memory region
+
     static dma_target_t dst_target = {
         .ptr = (uint8_t *)output_data,
-        .inc_d1_du = 1,              // Increment by 1 data unit after each write
+        .inc_d1_du = 1,
         .type = DMA_DATA_TYPE_WORD,
-        .trig = DMA_TRIG_MEMORY,     // Writing to memory
+        .trig = DMA_TRIG_MEMORY,
     };
-    
-    // ===== STEP 2: Create Transaction =====
+
     static dma_trans_t trans = {
         .src = &src_target,
         .dst = &dst_target,
-        .size_d1_du = TRANSACTION_SIZE,      // Transfer 64 words
-        .dim = DMA_DIM_CONF_1D,              // 1D transaction
+        .size_d1_du = TRANSACTION_SIZE,
+        .dim = DMA_DIM_CONF_1D,
         .src_type = DMA_DATA_TYPE_WORD,
         .dst_type = DMA_DATA_TYPE_WORD,
-        .mode = DMA_TRANS_MODE_SINGLE,       // Single transfer (not circular)
-        .end = DMA_TRANS_END_INTR_WAIT,      // Wait for interrupt
-        .channel = 0,                        // Use channel 0
-        #if DMA_HW_FIFO_MODE
-        .hw_fifo_en = 1,                     // Enable HW FIFO mode for accelerator
-        #endif
+        .mode = DMA_TRANS_MODE_SINGLE,
+        .end = DMA_TRANS_END_INTR_WAIT,
+        .channel = 0,
+#if DMA_HW_FIFO_MODE
+        .hw_fifo_en = 1,
+#endif
     };
-    
-    // ===== STEP 3: Validate Transaction =====
-    dma_config_flags_t res = dma_validate_transaction(
+
+#if DMA_HW_FIFO_MODE
+    printf("TRANS_HW_FIFO_EN %u\n", trans.hw_fifo_en);
+#endif
+
+    dma_config_flags_t res;
+
+    uint64_t t0 = read_mcycle64();
+
+    res = dma_validate_transaction(
         &trans,
-        DMA_ENABLE_REALIGN,           // Allow realignment if needed
-        DMA_PERFORM_CHECKS_INTEGRITY  // Perform full integrity checks
+        DMA_ENABLE_REALIGN,
+        DMA_PERFORM_CHECKS_INTEGRITY
     );
-    
+    uint64_t t_validate = read_mcycle64();
+
+    printf("DMA_VALIDATE_FLAGS %u\n", (unsigned)res);
+
     if (res & DMA_CONFIG_CRITICAL_ERROR) {
-        // Handle error
-        return;
+        printf("FIFO_DMA_PROF_VALIDATE_FAIL\n");
+        return 1;
     }
-    
-    // ===== STEP 4: Load Transaction =====
+
     res = dma_load_transaction(&trans);
-    
+    uint64_t t_load = read_mcycle64();
+
+    printf("DMA_LOAD_FLAGS %u\n", (unsigned)res);
+
     if (res & DMA_CONFIG_CRITICAL_ERROR) {
-        // Handle error
-        return;
+        printf("FIFO_DMA_PROF_LOAD_FAIL\n");
+        return 2;
     }
-    
-    // ===== STEP 5: Launch Transaction =====
-    // The single channel will:
-    // 1. Read from input_data
-    // 2. Push data to accelerator's input FIFO
-    // 3. Accelerator processes data
-    // 4. Pop results from accelerator's output FIFO
-    // 5. Write to output_data
+
     res = dma_launch(&trans);
-    
-    // The program waits here until the transaction completes
-    // (due to DMA_TRANS_END_INTR_WAIT)
+    uint64_t t_done = read_mcycle64();
+
+    printf("DMA_LAUNCH_FLAGS %u\n", (unsigned)res);
+
+    if (res & DMA_CONFIG_CRITICAL_ERROR) {
+        printf("FIFO_DMA_PROF_LAUNCH_FAIL\n");
+        return 3;
+    }
+
+    uint32_t errors = 0;
+    uint32_t checksum = 0;
+
+    for (uint32_t i = 0; i < TRANSACTION_SIZE; i++) {
+        checksum ^= output_data[i];
+
+        if (output_data[i] != input_data[i]) {
+            if (errors < 8) {
+                printf("MISMATCH i=%u got=0x%08x expected=0x%08x\n",
+                       (unsigned)i,
+                       output_data[i],
+                       input_data[i]);
+            }
+            errors++;
+        }
+    }
+
+    printf("OUT0 0x%08x\n", output_data[0]);
+    printf("OUT1 0x%08x\n", output_data[1]);
+    printf("OUT31 0x%08x\n", output_data[31]);
+    printf("CHECKSUM 0x%08x\n", checksum);
+    printf("ERRORS %u\n", (unsigned)errors);
+
+    printf("CYCLES_VALIDATE %u\n", (unsigned)(t_validate - t0));
+    printf("CYCLES_LOAD %u\n", (unsigned)(t_load - t_validate));
+    printf("CYCLES_LAUNCH_WAIT %u\n", (unsigned)(t_done - t_load));
+    printf("CYCLES_TOTAL %u\n", (unsigned)(t_done - t0));
+
+    if (errors == 0) {
+        printf("FIFO_DMA_PROF_PASS\n");
+        return 0;
+    }
+
+    printf("FIFO_DMA_PROF_FAIL\n");
+    return 4;
 }
