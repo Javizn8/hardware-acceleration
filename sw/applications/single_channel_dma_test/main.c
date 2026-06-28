@@ -5,6 +5,7 @@
 #include "hart.h"
 
 #define TRANSACTION_SIZE 32
+#define DMA_POLL_TIMEOUT 10000000u
 
 static uint32_t input_data[TRANSACTION_SIZE];
 static uint32_t output_data[TRANSACTION_SIZE];
@@ -18,6 +19,21 @@ static inline uint32_t read_mcycle32(void) {
     uint32_t value;
     asm volatile ("csrr %0, mcycle" : "=r"(value));
     return value;
+}
+
+
+static int wait_dma_ready_poll(void) {
+    uint32_t guard = 0;
+
+    while (!dma_is_ready(0)) {
+        guard++;
+
+        if (guard > DMA_POLL_TIMEOUT) {
+            return -1;
+        }
+    }
+
+    return 0;
 }
 
 int main(void) {
@@ -55,7 +71,7 @@ int main(void) {
         .src_type = DMA_DATA_TYPE_WORD,
         .dst_type = DMA_DATA_TYPE_WORD,
         .mode = DMA_TRANS_MODE_SINGLE,
-        .end = DMA_TRANS_END_INTR_WAIT,
+        .end = DMA_TRANS_END_INTR,
         .channel = 0,
 #if DMA_HW_FIFO_MODE
         .hw_fifo_en = 1,
@@ -95,6 +111,14 @@ int main(void) {
     }
 
     res = dma_launch(&trans);
+
+    if (res == DMA_CONFIG_OK) {
+        if (wait_dma_ready_poll() != 0) {
+            printf("DMA_TIMEOUT\n");
+            return 3;
+        }
+    }
+
     uint32_t t_done = read_mcycle32();
 
     printf("DMA_LAUNCH_FLAGS %u\n", (unsigned)res);
