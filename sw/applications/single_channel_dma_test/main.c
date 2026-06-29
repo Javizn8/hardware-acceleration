@@ -4,11 +4,13 @@
 #include "dma.h"
 #include "hart.h"
 
-#define TRANSACTION_SIZE 32
+#define TRANSACTION_SIZE 1024
 #define DMA_POLL_TIMEOUT 10000000u
 
-static uint32_t input_data[TRANSACTION_SIZE];
-static uint32_t output_data[TRANSACTION_SIZE];
+static uint32_t input_data[TRANSACTION_SIZE]
+    __attribute__((section(".xheep_data_interleaved"), aligned(4)));
+static uint32_t output_data[TRANSACTION_SIZE]
+    __attribute__((section(".xheep_data_interleaved"), aligned(4)));
 
 
 static inline void enable_mcycle_counter(void) {

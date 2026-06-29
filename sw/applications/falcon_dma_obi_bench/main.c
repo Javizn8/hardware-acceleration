@@ -18,11 +18,13 @@ static inline uint32_t read_mcycle32(void) {
 }
 
 
-#define NWORDS 32u
+#define NWORDS 1024u
 #define DMA_POLL_TIMEOUT 10000000u
 
-static uint32_t src[NWORDS] __attribute__((aligned(4)));
-static uint32_t dst[NWORDS] __attribute__((aligned(4)));
+static uint32_t src[NWORDS]
+    __attribute__((section(".xheep_data_interleaved"), aligned(4)));
+static uint32_t dst[NWORDS]
+    __attribute__((section(".xheep_data_interleaved"), aligned(4)));
 
 static inline void mmio_write32(uint32_t addr, uint32_t value) {
     asm volatile ("sw %0, 0(%1)" :: "r"(value), "r"(addr) : "memory");
