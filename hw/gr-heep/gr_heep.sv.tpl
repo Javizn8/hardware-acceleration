@@ -344,7 +344,7 @@ module gr_heep (
   % endif
 
   // DMA HW FIFO test accelerator from professor example.
-  single_channel_dma_test single_channel_dma_test_i (
+  fifo_pointwise_montgomery fifo_pointwise_montgomery_i (
     .clk_i         (clk_in_x),
     .rst_ni        (rst_nin_sync),
     .fifo_req_done (hw_fifo_done[0]),

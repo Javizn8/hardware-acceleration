@@ -8,6 +8,7 @@ filesets:
     files:
     - rtl/dma_fifo_pkg.sv
     - rtl/single_channel_dma_test.sv
+    - rtl/fifo_pointwise_montgomery.sv
     - single_channel_dma_test.vlt : {file_type: vlt}
     file_type: systemVerilogSource
 
