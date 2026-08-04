@@ -77,25 +77,10 @@ module gr_heep_peripherals (
   ) u_cnt_obi (
     .clk_i(clk_i),
     .rst_ni(rst_ni),
-
-    .obi_req_i(gr_heep_slave_req_i[gr_heep_pkg::SimpleCntIdx].req),
-    .obi_we_i(gr_heep_slave_req_i[gr_heep_pkg::SimpleCntIdx].we),
-    .obi_be_i(gr_heep_slave_req_i[gr_heep_pkg::SimpleCntIdx].be),
-    .obi_addr_i(gr_heep_slave_req_i[gr_heep_pkg::SimpleCntIdx].addr),
-    .obi_wdata_i(gr_heep_slave_req_i[gr_heep_pkg::SimpleCntIdx].wdata),
-    .obi_gnt_o(gr_heep_slave_resp_o[gr_heep_pkg::SimpleCntIdx].gnt),
-    .obi_rvalid_o(gr_heep_slave_resp_o[gr_heep_pkg::SimpleCntIdx].rvalid),
-    .obi_rdata_o(gr_heep_slave_resp_o[gr_heep_pkg::SimpleCntIdx].rdata),
-
-    .reg_valid_i(gr_heep_peripheral_req[gr_heep_pkg::SimpleCntPeriphIdx].valid),
-    .reg_write_i(gr_heep_peripheral_req[gr_heep_pkg::SimpleCntPeriphIdx].write),
-    .reg_wstrb_i(gr_heep_peripheral_req[gr_heep_pkg::SimpleCntPeriphIdx].wstrb),
-    .reg_addr_i(gr_heep_peripheral_req[gr_heep_pkg::SimpleCntPeriphIdx].addr),
-    .reg_wdata_i(gr_heep_peripheral_req[gr_heep_pkg::SimpleCntPeriphIdx].wdata),
-    .reg_error_o(gr_heep_peripheral_rsp[gr_heep_pkg::SimpleCntPeriphIdx].error),
-    .reg_ready_o(gr_heep_peripheral_rsp[gr_heep_pkg::SimpleCntPeriphIdx].ready),
-    .reg_rdata_o(gr_heep_peripheral_rsp[gr_heep_pkg::SimpleCntPeriphIdx].rdata),
-
+    .reg_req_i(gr_heep_peripheral_req[gr_heep_pkg::SimpleCntPeriphIdx]),
+    .reg_rsp_o(gr_heep_peripheral_rsp[gr_heep_pkg::SimpleCntPeriphIdx]),
+    .obi_req_i(gr_heep_slave_req_i[gr_heep_pkg::SimpleCntIdx]),
+    .obi_rsp_o(gr_heep_slave_resp_o[gr_heep_pkg::SimpleCntIdx]),
     .tc_int_o(gr_heep_peripheral_vec_int[0])
   );
   falcon_accelerator #(
