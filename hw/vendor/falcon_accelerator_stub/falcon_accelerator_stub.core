@@ -1,0 +1,18 @@
+CAPI=2:
+
+name: tfm:crypto:falcon_accelerator_stub:0.1.0
+description: Synthesis-friendly stub Falcon accelerator (no HLS NTT/iNTT IPs, no large local RAMs) for fast FPGA bitstream bring-up
+
+filesets:
+  rtl:
+    depend:
+    - polito:isa-lab:cnt
+    files:
+    - hw/falcon_accelerator.sv
+    file_type: systemVerilogSource
+
+targets:
+  default:
+    filesets:
+    - rtl
+    toplevel: falcon_accelerator
