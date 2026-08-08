@@ -54,3 +54,4 @@ transcript
 
 # Ctags
 tags
+.venv/
