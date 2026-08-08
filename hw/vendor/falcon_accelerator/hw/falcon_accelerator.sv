@@ -277,32 +277,41 @@ module falcon_accelerator #(
         n = MAX_N;
       end
 
+      // Synthesis note: keep every loop bounded by the compile-time constant
+      // MAX_N (16) so that Vivado can fully unroll it. The runtime value n is
+      // only used inside "if" guards, never in a loop condition.
       t = n;
 
-      for (m = 1; m < n; m = m << 1) begin
-        ht = t >> 1;
+      for (m = 1; m < MAX_N; m = m << 1) begin
+        if (m < n) begin
+          ht = t >> 1;
 
-	j1 = 0;
-         for (i = 0; i < m; i = i + 1) begin
-          s = GMb[m + i];
-          j2 = j1 + ht;
+          for (i = 0; i < MAX_N; i = i + 1) begin
+            if (i < m) begin
+              s  = GMb[m + i];
+              j1 = i * t;
+              j2 = j1 + ht;
 
-          for (j = j1; j < j2; j = j + 1) begin
-            u = a[j];
-            v = mq_montymul(a[j + ht], s);
+              for (j = 0; j < MAX_N; j = j + 1) begin
+                if ((j >= j1) && (j < j2)) begin
+                  u = a[j];
+                  v = mq_montymul(a[j + ht], s);
 
-            a[j]      = mq_add(u, v);
-            a[j + ht] = mq_sub(u, v);
+                  a[j]      = mq_add(u, v);
+                  a[j + ht] = mq_sub(u, v);
+                end
+              end
+            end
           end
-	
-          j1 = j1 + t;
-        end
 
-        t = ht;
+          t = ht;
+        end
       end
 
       for (k = 0; k < MAX_N; k++) begin
-        ntt_mem_q[k] <= a[k];
+        if (k < n) begin
+          ntt_mem_q[k] <= a[k];
+        end
       end
     end
   endtask
