@@ -1,0 +1,15 @@
+# SHA-256 Manifest — evidence/
+# Generated: 2026-08-26 16:48:24 UTC
+#
+407dfcf631396024f2a16cef5083d565923089b29e38220ffa11bbfb6660781d  README.md  (6868 bytes)
+2eea450285ea14f68f65fe646e20854bbbb78d88c6039b24cc1113273033edeb  dma_fifo/fifo_1024.log  (304 bytes)
+67b340ef52487fe7f8909bb9eb063b7f657298a7d473539ff30f3fc3b6bb74a0  dma_fifo/fifo_256.log  (303 bytes)
+766c0784aa8a8b94e476daa01fb67b7ffc47ef24f4b43b8c52b48b2686cf24bb  dma_fifo/fifo_512.log  (303 bytes)
+ee86fe3784cfac64e9b69a38124d87986803cf65cbed9bfb1245350da1a9b6bf  dma_fifo/fifo_64.log  (302 bytes)
+9f657e3c851a44b7419dde72445a3cf53340d1c804d8b07fe327863a95d15778  dma_fifo/fifo_pointwise_montgomery_1024.log  (378 bytes)
+c68452d605802c8b9ad6c81da5c6d344a08f5e6f5ac18f0a3359d4e6323a2e83  dma_obi/obi_1024.log  (530 bytes)
+8b70486cfa2845693fcc20f01160e2844d46fb63e85460f7ec22cea5bf40662b  dma_obi/obi_256.log  (526 bytes)
+b86c87b7cb87b493e9cabfb6a791cd7ba670a3c8be9c0df6a189c42c6c3bdd98  dma_obi/obi_512.log  (528 bytes)
+2869938a94c1e17b4d79dc14de18f0defeb75578f1af1d6efe909313bc3795ae  dma_obi/obi_64.log  (520 bytes)
+a63f2faa2e180091854421b502f1834f975da4bba4023b5feaa2065715bb3f02  simulation/falcon_metrics_final.md  (1139 bytes)
+1e681d746f33ae56d77dc14a4a3dccf4cd3bb0bbe082f0a932218903ebdf84c8  simulation/falcon_pipeline_uart.log  (146 bytes)

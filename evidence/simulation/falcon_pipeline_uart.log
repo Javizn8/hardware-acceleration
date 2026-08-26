@@ -1,0 +1,5 @@
+Falcon accelerator PQC_Falcon-like NTT16 test
+Dummy mode input written: 0x12345678
+Dummy result:   0xe8285978
+Dummy expected: 0xe8285978
+Dummy OK
