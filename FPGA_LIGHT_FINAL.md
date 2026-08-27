@@ -103,10 +103,12 @@ make -j1 x-heep_systems_gr-heep_0.bit
 | SHA-256 | `2703784df4c9215ae28b8904c96b4179f8f377e8d5b3aa6ed847dccb03ef093f` |
 | Fecha | 18/08/2026 15:04:22 |
 
-El SHA-256 fue verificado en las 5 copias del bitstream en el paquete de entrega. Todas son idénticas.
+El SHA-256 fue verificado en las 5 copias del bitstream en el paquete de entrega y en el archivo almacenado en Git. Todas son idénticas.
 
-**El archivo `.bit` no se almacena en Git.** Se conserva localmente en el paquete de entrega:
-`/mnt/c/FPGA/TFM-GR-HEEP-Falcon-dma-final/handoff/final_light_bitstream/`
+El bitstream está incluido en esta rama en:
+```
+artifacts/fpga/nexys_a7_100t/falcon_gr_heep_final_light_nexys_a7_100t.bit
+```
 
 ## RTL del acelerador
 
@@ -132,6 +134,23 @@ La rama `ntt-intt-dma-integration` (commit `49f6dbd`) es la rama base que contie
 - **No es una implementación criptográfica completa**: Los kernels NTT e iNTT HLS están deshabilitados. La operación pointwise utiliza XOR en lugar de la multiplicación modular de Montgomery.
 - **Funcionalidad criptográfica completa validada en simulación**: El algoritmo Falcon completo se validó en la rama `ntt-intt-dma-integration` con Verilator. Esta variante FPGA-light se empleó para validar la integración física SoC/DMA/acelerador.
 - **Una violación de hold aislada**: Ruta SPI/DMA, no del acelerador. Marginal (67 ps).
+
+## Programación directa de la Nexys A7-100T
+
+El bitstream validado está incluido en esta rama y puede programarse directamente en la placa sin regenerar el diseño:
+
+| Archivo | Ruta |
+|---------|------|
+| Bitstream | [`artifacts/fpga/nexys_a7_100t/falcon_gr_heep_final_light_nexys_a7_100t.bit`](artifacts/fpga/nexys_a7_100t/falcon_gr_heep_final_light_nexys_a7_100t.bit) |
+| Script TCL | [`artifacts/fpga/nexys_a7_100t/program_nexys_a7.tcl`](artifacts/fpga/nexys_a7_100t/program_nexys_a7.tcl) |
+| Instrucciones | [`artifacts/fpga/nexys_a7_100t/README.md`](artifacts/fpga/nexys_a7_100t/README.md) |
+
+Programación rápida:
+
+```bash
+cd artifacts/fpga/nexys_a7_100t
+vivado -mode batch -source program_nexys_a7.tcl
+```
 
 ## Ruta local original del paquete de entrega
 
