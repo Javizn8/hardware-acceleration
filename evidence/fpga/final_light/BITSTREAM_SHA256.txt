@@ -1,0 +1,34 @@
+Bitstream Identity — FPGA-light final (Nexys A7-100T)
+======================================================
+
+Bitstream: falcon_gr_heep_final_light_nexys_a7_100t.bit
+Local path: /mnt/c/FPGA/TFM-GR-HEEP-Falcon-dma-final/handoff/final_light_bitstream/falcon_gr_heep_final_light_nexys_a7_100t.bit
+Size: 3,825,923 bytes
+Date: 18/08/2026 15:04:22
+SHA-256: 2703784df4c9215ae28b8904c96b4179f8f377e8d5b3aa6ed847dccb03ef093f
+
+All identical copies found:
+
+1. falcon_gr_heep_final_light_nexys_a7_100t.bit (3,825,923 bytes)
+   SHA-256: 2703784df4c9215ae28b8904c96b4179f8f377e8d5b3aa6ed847dccb03ef093f
+
+2. x-heep_systems_gr-heep_0.bit (3,825,923 bytes)
+   SHA-256: 2703784df4c9215ae28b8904c96b4179f8f377e8d5b3aa6ed847dccb03ef093f
+
+3. xilinx_gr_heep_wrapper.bit (3,825,923 bytes)
+   SHA-256: 2703784df4c9215ae28b8904c96b4179f8f377e8d5b3aa6ed847dccb03ef093f
+
+4. falcon_final_light_nexys_a7_100t.bit (3,825,923 bytes)
+   SHA-256: 2703784df4c9215ae28b8904c96b4179f8f377e8d5b3aa6ed847dccb03ef093f
+   Location: handoff/final_light_bitstream_20260818/
+
+5. xilinx_gr_heep_wrapper_impl_1.bit (3,825,923 bytes)
+   SHA-256: 2703784df4c9215ae28b8904c96b4179f8f377e8d5b3aa6ed847dccb03ef093f
+   Location: handoff/final_light_bitstream_20260818/
+
+RTL: falcon_accelerator_final_light.sv
+SHA-256: a42382d7eda1711a3c05f07f1c34f8f5cf6a5a328be26ff3432120cd4d52fb32
+Size: 47,960 bytes
+
+Git branch: fpga-light-final
+Note: The .bit file is NOT stored in Git. It is preserved locally in the handoff package.

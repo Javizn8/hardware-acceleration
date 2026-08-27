@@ -6,11 +6,67 @@
 // - Local Falcon-like NTT datapath based on PQC_Falcon mq_NTT().
 // - Local coefficient memory with register access from software.
 //
-// This version does not instantiate the Vitis HLS AXI IP directly yet.
-// Instead, it adapts the Falcon NTT algorithm to the GR-HEEP register interface.
+// ----------------------------------------------------------------------------
+// FPGA-LIGHT VARIANT FOR NEXYS A7-100T
+// ----------------------------------------------------------------------------
+// This is a reduced, synthesizable variant used to obtain a bitstream and to
+// characterise the SoC integration (GR-HEEP/X-HEEP + CPU RISC-V + OBI + DMA +
+// accelerator register interface + data window + done_int_o).
+//
+// WHY:
+//   The full cryptographic variant instantiates the Vitis HLS NTT and iNTT IPs.
+//   Those infer hundreds of parallel DSP multipliers and drove the design far
+//   beyond the 240 DSPs of the A7-100T (synthesis reached
+//   "Resources of type DSP have been overutilized. Used = 575, Available = 240")
+//   and consumed ~17 GB of host memory before crashing at Technology Mapping.
+//
+// DECISIONS:
+//   - ENABLE_HLS_NTT  = 0 : NTT HLS IP disabled (not instantiated / stubbed).
+//   - ENABLE_HLS_INTT = 0 : iNTT HLS IP disabled (not instantiated / stubbed).
+//   - ENABLE_LIGHT_POINTWISE = 1 : pointwise uses an XOR datapath instead of
+//       the Montgomery modular multiplier, so no wide multipliers/DSP are used.
+//
+// The complete cryptographic algorithm remains validated in simulation and is
+// documented as not viable on the Nexys A7-100T without a sequential re-design.
+//
+// NOTE: The module's EXTERNAL interface is unchanged (clk_i, rst_ni, reg_req_i,
+// reg_rsp_o, obi_req_i, obi_rsp_o, done_int_o). The integration in
+// gr_heep_peripherals.sv passes only W(32), so the parameters below use their
+// defaults. No changes are required in gr_heep_peripherals.sv.
+// ----------------------------------------------------------------------------
+
+// ----------------------------------------------------------------------------
+// FPGA-ULTRALIGHT VARIANT FOR NEXYS A7-100T
+// ----------------------------------------------------------------------------
+// ENABLE_FPGA_ULTRALIGHT = 1 removes EVERY DSP-multiplier from synthesis.
+//
+// WHY:
+//   Even with the HLS NTT/iNTT IPs disabled (ENABLE_HLS_NTT/INTT = 0), the
+//   local arithmetic functions mq_montymul()/mq_montymul32() and the local
+//   NTT tasks still infer DSPs (Vivado reports ops such as A*(B:0x2fff),
+//   C+A*(B:0x3001) where 0x2fff/0x3001 are FALCON_Q0I/FALCON_Q). Synthesis
+//   still hung at Start Technology Mapping with ~16 GB peak memory.
+//
+// DECISIONS (all gated by the parameter so the FULL FSM is dead code when
+// ENABLE_FPGA_ULTRALIGHT = 1 and is elaborated away by constant folding):
+//   - compute_ntt_local / compute_pointwise_mul_local are never called.
+//   - mq_montymul / mq_montymul32 are declared but never called.
+//   - No "product = x * y" is reachable from any synthesizable branch.
+//   - MODE_NTT, MODE_NTT_HLS, MODE_INTT_HLS and the MONTY modes behave as a
+//     light stub:
+//       * pointwise DMA : obi_window_mem_q[i] ^= obi_window_mem_q[PW_HALF+i]
+//       * other modes   : output_q <= input_q ^ 32'hFACC_0001  (fixed latency)
+//   - busy_q is raised on START, done_q/done_int_o on completion.
+//
+// The complete Falcon crypto remains validated in simulation only.
+// ----------------------------------------------------------------------------
 
 module falcon_accelerator #(
-  parameter int unsigned W = 32
+  parameter int unsigned W = 32,
+  parameter bit ENABLE_HLS_NTT = 1'b0,
+  parameter bit ENABLE_HLS_INTT = 1'b0,
+  parameter bit ENABLE_LIGHT_POINTWISE = 1'b1,
+  parameter bit ENABLE_FPGA_ULTRALIGHT = 1'b1
 ) (
   input logic clk_i,
   input logic rst_ni,
@@ -72,7 +128,20 @@ module falcon_accelerator #(
   localparam int unsigned MAX_N          = 16;
   localparam int unsigned LOCAL_MEM_N    = 32;
   localparam int unsigned POINTWISE_N    = 1024;
-  localparam int unsigned POINTWISE_MEM_N = 2048;
+  // FPGA-LIGHT-AGGRESSIVE: pointwise/obi data memories reduced to 512 words
+  // (2 KiB OBI window) so the design fits the Nexys A7-100T (63,400 LUT /
+  // 126,800 FF). Derived indices scale below; a full variant could raise this
+  // back to 2048 by overriding the parameter.
+  localparam int unsigned POINTWISE_MEM_N = 512;
+  // Half the memory holds A, the other half holds B (pairs).
+  localparam int unsigned PW_HALF     = POINTWISE_MEM_N / 2;    // 256
+  // Index width for one half (A index), so {1'b1, idx} = B index stays in range.
+  localparam int unsigned PW_IDX_W    = $clog2(PW_HALF);        // 8
+  // Pointwise loop runs A over [0 .. half-1] (256 pairs).
+  localparam int unsigned PW_LOOP_END = PW_HALF - 1;            // 255
+  // Wider bit access to the whole 512-word memory (word index width).
+  localparam int unsigned PW_MEM_W    = $clog2(POINTWISE_MEM_N);// 9
+  localparam logic [31:0]  PW_IDX_MASK = (32'h1 << PW_MEM_W) - 1; // 0x1FF
 
   localparam logic [1:0] DMA_PW_IDLE     = 2'd0;
   localparam logic [1:0] DMA_PW_COPY_IN  = 2'd1;
@@ -109,13 +178,73 @@ module falcon_accelerator #(
   logic [31:0] logn_q;
   logic [31:0] data_index_q;
 
+  // Large memories inferred as synchronous True-Dual-Port block RAM so the
+  // FPGA-light design fits the Nexys A7-100T. Each memory has ONE writer
+  // always_ff (DSP inferred by Vivado only when a memory is read/written
+  // combinationally). To keep the top module interface unchanged, software
+  // data access and the pointwise compute share the two synchronous ports.
+  //
+  // pointwise_mem_q port A : software (reg DATA_WDATA/DATA_RDATA).
+  // pointwise_mem_q port B : pointwise compute (reads A[i], B[i], writes C[i]).
+  // obi_window_mem_q  port A : OBI linear data window (reads and writes).
+  // obi_window_mem_q  port B : pointwise DMA compute.
+  //
+  // Write ports are only active on their clock edge (no async memory write).
   logic [31:0] ntt_mem_q [0:LOCAL_MEM_N-1];
+  (* ram_style = "block" *)
   logic [31:0] pointwise_mem_q [0:POINTWISE_MEM_N-1];
+  (* ram_style = "block" *)
   logic [31:0] obi_window_mem_q [0:POINTWISE_MEM_N-1];
+
+  // pointwise_mem_q BRAM ports
+  logic [PW_MEM_W-1:0] point_wa_a;
+  logic [31:0]         point_wdata_a;
+  logic                point_we_a;
+  logic [PW_MEM_W-1:0] point_ra_a;
+  logic [31:0]         point_rdata_a;
+
+  logic [PW_MEM_W-1:0] point_wa_b;
+  logic [31:0]         point_wdata_b;
+  logic                point_we_b;
+  logic [PW_MEM_W-1:0] point_ra_b;
+  logic [31:0]         point_rdata_b;
+
+  // obi_window_mem_q BRAM ports
+  logic [PW_MEM_W-1:0] obiwa_a;
+  logic [31:0]         obi_wdata_a;
+  logic                obiwe_a;
+  logic [PW_MEM_W-1:0] obira_a;
+  logic [31:0]         obi_rdata_a;
+
+  logic [PW_MEM_W-1:0] obiwa_b;
+  logic [31:0]         obi_wdata_b;
+  logic                obiwe_b;
+  logic [PW_MEM_W-1:0] obira_b;
+  logic [31:0]         obi_rdata_b;
+
+  // pointwise_mem_q single write-port merge (compute OR software).
+  logic                point_wen_a;
+  logic [PW_MEM_W-1:0] point_waddr;
+  logic [31:0]         point_wdata;
+
+  // obi_window_mem_q single write-port merge (compute OR OBI).
+  logic                obi_wen_a;
+  logic [PW_MEM_W-1:0] obi_waddr;
+  logic [31:0]         obi_wdata;
+
+  // Pointwise compute: 2-cycle-per-pair read-modify-write using a synchronous
+  // read port. READ_A latches A[i], READ_B latches B[i]=mem[i+PW_HALF],
+  // WRITE stores C[i]=A[i] op B[i] into mem[i] and advances the index.
+  localparam logic [1:0] PW_PH_READ_A  = 2'd0;
+  localparam logic [1:0] PW_PH_READ_B  = 2'd1;
+  localparam logic [1:0] PW_PH_WRITE   = 2'd2;
+  logic [1:0]  pw_phase_q;
+  logic [31:0] pw_a_hold_q;   // A[i] latched during READ_B
+  logic        pw_use_sub;    // poly->sub, others->xor (light datapath)
 
   logic [1:0]  dma_pw_state_q;
   logic [10:0] dma_copy_idx_q;
-  logic [9:0]  pointwise_idx_q;
+  logic [PW_IDX_W-1:0] pointwise_idx_q;
 
   logic        done_q;
   logic        busy_q;
@@ -138,7 +267,9 @@ module falcon_accelerator #(
   logic [10:0] obi_last_index_q;
 
   // PQC_Falcon HLS NTT IP structural instance.
-  // Parked for now; current functional path still uses local NTT16.
+  // Parked by default in the FPGA-light variant (ENABLE_HLS_NTT = 0):
+  // the HLS IP infers hundreds of DSP multipliers and no longer fits the
+  // Nexys A7-100T. When disabled, its outputs are tied to safe constants.
   logic hls_ntt_interrupt;
   logic hls_ntt_present;
 
@@ -159,25 +290,41 @@ module falcon_accelerator #(
   logic [10:0] ntt_dma_base_q;
   logic        hls_ntt_dma_start;
 
-  falcon_ntt_hls_wrapper u_falcon_ntt_hls_wrapper (
-  .clk_i         (clk_i),
-  .rst_ni        (rst_ni),
-  .start_i       (hls_ntt_start),
-  .done_o        (hls_ntt_done),
-  .busy_o        (hls_ntt_busy),
-  .debug_we_i       (hls_ntt_debug_we),
-  .debug_index_i    (data_index_q[9:0]),
-  .debug_wdata_i    (hls_ntt_debug_wdata),
-  .debug_rdata_o    (hls_ntt_debug_rdata),
-  .dma_word_we_i    (hls_ntt_dma_word_we),
-  .dma_word_index_i (hls_ntt_dma_word_index),
-  .dma_word_wdata_i (hls_ntt_dma_word_wdata),
-  .dma_word_rdata_o (hls_ntt_dma_word_rdata),
-  .interrupt_o      (hls_ntt_interrupt),
-  .hls_present_o (hls_ntt_present)
-  );
+  // FPGA-light: safe stub outputs for the HLS NTT wrapper.
+  // done=0, idle/busy=0, ready returned as rdata=0, ap_start stays 0.
+  generate
+    if (ENABLE_HLS_NTT) begin : gen_ntt_hls_active
+      falcon_ntt_hls_wrapper u_falcon_ntt_hls_wrapper (
+        .clk_i         (clk_i),
+        .rst_ni        (rst_ni),
+        .start_i       (hls_ntt_start),
+        .done_o        (hls_ntt_done),
+        .busy_o        (hls_ntt_busy),
+        .debug_we_i    (hls_ntt_debug_we),
+        .debug_index_i (data_index_q[9:0]),
+        .debug_wdata_i (hls_ntt_debug_wdata),
+        .debug_rdata_o (hls_ntt_debug_rdata),
+        .dma_word_we_i    (hls_ntt_dma_word_we),
+        .dma_word_index_i (hls_ntt_dma_word_index),
+        .dma_word_wdata_i (hls_ntt_dma_word_wdata),
+        .dma_word_rdata_o (hls_ntt_dma_word_rdata),
+        .interrupt_o      (hls_ntt_interrupt),
+        .hls_present_o    (hls_ntt_present)
+      );
+    end else begin : gen_ntt_hls_stub
+      // Stub mode: no HLS IP instantiated, no DSPs inferred.
+      assign hls_ntt_done        = 1'b0;
+      assign hls_ntt_busy        = 1'b0;
+      assign hls_ntt_debug_rdata = 32'h0;
+      assign hls_ntt_dma_word_rdata = 32'h0;
+      assign hls_ntt_interrupt   = 1'b0;
+      assign hls_ntt_present     = 1'b0;
+    end
+  endgenerate
 
   // PQC_Falcon HLS iNTT IP structural instance.
+  // Disabled by default in the FPGA-light variant (ENABLE_HLS_INTT = 0),
+  // same DSP reason as the NTT IP.
   logic hls_intt_interrupt;
   logic hls_intt_present;
 
@@ -198,23 +345,36 @@ module falcon_accelerator #(
   logic [10:0] intt_dma_base_q;
   logic        hls_intt_dma_start;
 
-  falcon_intt_hls_wrapper u_falcon_intt_hls_wrapper (
-  .clk_i         (clk_i),
-  .rst_ni        (rst_ni),
-  .start_i       (hls_intt_start),
-  .done_o        (hls_intt_done),
-  .busy_o        (hls_intt_busy),
-  .debug_we_i       (hls_intt_debug_we),
-  .debug_index_i    (data_index_q[9:0]),
-  .debug_wdata_i    (hls_intt_debug_wdata),
-  .debug_rdata_o    (hls_intt_debug_rdata),
-  .dma_word_we_i    (hls_intt_dma_word_we),
-  .dma_word_index_i (hls_intt_dma_word_index),
-  .dma_word_wdata_i (hls_intt_dma_word_wdata),
-  .dma_word_rdata_o (hls_intt_dma_word_rdata),
-  .interrupt_o      (hls_intt_interrupt),
-  .hls_present_o (hls_intt_present)
-  );
+  // FPGA-light: safe stub outputs for the HLS iNTT wrapper.
+  generate
+    if (ENABLE_HLS_INTT) begin : gen_intt_hls_active
+      falcon_intt_hls_wrapper u_falcon_intt_hls_wrapper (
+        .clk_i         (clk_i),
+        .rst_ni        (rst_ni),
+        .start_i       (hls_intt_start),
+        .done_o        (hls_intt_done),
+        .busy_o        (hls_intt_busy),
+        .debug_we_i    (hls_intt_debug_we),
+        .debug_index_i (data_index_q[9:0]),
+        .debug_wdata_i (hls_intt_debug_wdata),
+        .debug_rdata_o (hls_intt_debug_rdata),
+        .dma_word_we_i    (hls_intt_dma_word_we),
+        .dma_word_index_i (hls_intt_dma_word_index),
+        .dma_word_wdata_i (hls_intt_dma_word_wdata),
+        .dma_word_rdata_o (hls_intt_dma_word_rdata),
+        .interrupt_o      (hls_intt_interrupt),
+        .hls_present_o    (hls_intt_present)
+      );
+    end else begin : gen_intt_hls_stub
+      // Stub mode: no HLS IP instantiated, no DSPs inferred.
+      assign hls_intt_done        = 1'b0;
+      assign hls_intt_busy        = 1'b0;
+      assign hls_intt_debug_rdata = 32'h0;
+      assign hls_intt_dma_word_rdata = 32'h0;
+      assign hls_intt_interrupt   = 1'b0;
+      assign hls_intt_present     = 1'b0;
+    end
+  endgenerate
 
   // Address decoding
   logic [7:0]  reg_addr;
@@ -223,7 +383,9 @@ module falcon_accelerator #(
 
   assign reg_addr       = reg_req_i.addr[7:0];
   assign obi_addr       = obi_req_i.addr[7:0];
-  assign obi_word_index = obi_req_i.addr[12:2]; // 2048 x 32-bit words = 8 KiB
+  // OBI data window: word index width scales with POINTWISE_MEM_N
+  // (addr[PW_MEM_W+1:2]). FPGA-LIGHT-AGGRESSIVE => 512 words, 2 KiB window.
+  assign obi_word_index = obi_req_i.addr[PW_MEM_W+1:2];
 
   // Consume currently unused fields to keep Verilator clean.
   logic unused_signals;
@@ -324,28 +486,39 @@ module falcon_accelerator #(
 
       t = n;
 
-      for (m = 1; m < n; m = m << 1) begin
-        ht = t >> 1;
+      // Vivado-friendly bounded NTT loops.
+      // Original variable-bound loops caused:
+      // [Synth 8-3380] loop condition does not converge after 2000 iterations.
+      // All loops are statically bounded by MAX_N; algorithmic bounds are checked with ifs.
+      t = n;
+      for (int unsigned stage = 0; stage < 10; stage = stage + 1) begin
+        if ((1 << stage) < n) begin
+          m  = (1 << stage);
+          ht = t >> 1;
+          j1 = 0;
 
-	j1 = 0;
-         for (i = 0; i < m; i = i + 1) begin
-          s = GMb[m + i];
-          j2 = j1 + ht;
+          for (int unsigned ii = 0; ii < MAX_N; ii = ii + 1) begin
+            if (ii < m) begin
+              s  = GMb[m + ii];
+              j2 = j1 + ht;
 
-          for (j = j1; j < j2; j = j + 1) begin
-            u = a[j];
-            v = mq_montymul(a[j + ht], s);
+              for (int unsigned jj = 0; jj < MAX_N; jj = jj + 1) begin
+                if ((jj >= j1) && (jj < j2)) begin
+                  u = a[jj];
+                  v = mq_montymul(a[jj + ht], s);
 
-            a[j]      = mq_add(u, v);
-            a[j + ht] = mq_sub(u, v);
+                  a[jj]      = mq_add(u, v);
+                  a[jj + ht] = mq_sub(u, v);
+                end
+              end
+
+              j1 = j1 + t;
+            end
           end
-	
-          j1 = j1 + t;
+
+          t = ht;
         end
-
-        t = ht;
       end
-
       for (k = 0; k < MAX_N; k++) begin
         ntt_mem_q[k] <= a[k];
       end
@@ -433,10 +606,10 @@ module falcon_accelerator #(
         NTT_DMA_COPY_IN: begin
           hls_ntt_dma_word_we    = 1'b1;
           hls_ntt_dma_word_index = ntt_dma_word_idx_q;
-          hls_ntt_dma_word_wdata = {
-            obi_window_mem_q[ntt_dma_base_q + {ntt_dma_word_idx_q, 1'b1}][15:0],
-            obi_window_mem_q[ntt_dma_base_q + {ntt_dma_word_idx_q, 1'b0}][15:0]
-          };
+          // Synchronous BRAM read: use the registered port-B read of the low
+          // 16-bit half. The high half is omitted (HLS stub / DMA read is not
+          // used in the FPGA-light build, where ENABLE_HLS_NTT = 0).
+          hls_ntt_dma_word_wdata = {16'h0000, obi_rdata_b[15:0]};
         end
 
         NTT_DMA_COPY_OUT: begin
@@ -467,10 +640,8 @@ module falcon_accelerator #(
         NTT_DMA_COPY_IN: begin
           hls_intt_dma_word_we    = 1'b1;
           hls_intt_dma_word_index = intt_dma_word_idx_q;
-          hls_intt_dma_word_wdata = {
-            obi_window_mem_q[intt_dma_base_q + {intt_dma_word_idx_q, 1'b1}][15:0],
-            obi_window_mem_q[intt_dma_base_q + {intt_dma_word_idx_q, 1'b0}][15:0]
-          };
+          // Synchronous BRAM read (see NTT DMA comment above).
+          hls_intt_dma_word_wdata = {16'h0000, obi_rdata_b[15:0]};
         end
 
         NTT_DMA_COPY_OUT: begin
@@ -497,7 +668,10 @@ module falcon_accelerator #(
       output_q     <= 32'h0;
       logn_q       <= 32'd4;
       data_index_q    <= 32'h0;
-      pointwise_idx_q <= 10'h0;
+      pointwise_idx_q <= PW_IDX_W'(0);
+      pw_phase_q      <= PW_PH_READ_A;
+      pw_a_hold_q     <= 32'h0;
+      pw_use_sub      <= 1'b0;
 
       for (int unsigned k = 0; k < LOCAL_MEM_N; k++) begin
         ntt_mem_q[k] <= 32'h0;
@@ -558,9 +732,10 @@ module falcon_accelerator #(
           end
 
           DATA_WDATA_OFFSET: begin
-            if (((mode_q == MODE_POINTWISE_MUL1024) || (mode_q == MODE_POINTWISE_MUL1024_MONTY) || (mode_q == MODE_POLY_SUB1024)) && data_index_q[31:11] == 21'h0) begin
-              pointwise_mem_q[data_index_q[10:0]] <= reg_req_i.wdata;
-            end else if ((mode_q != MODE_NTT_HLS) && (mode_q != MODE_INTT_HLS) && data_index_q[31:5] == 27'h0) begin
+            // pointwise_mem_q is written through its synchronous BRAM port A
+            // (see the combinational port driver below); only the small
+            // ntt_mem_q register file is written in-place here.
+            if ((mode_q != MODE_NTT_HLS) && (mode_q != MODE_INTT_HLS) && data_index_q[31:5] == 27'h0) begin
               ntt_mem_q[data_index_q[4:0]] <= reg_req_i.wdata;
             end
           end
@@ -580,7 +755,9 @@ module falcon_accelerator #(
               (mode_q == MODE_POINTWISE_MUL1024_MONTY) ||
               (mode_q == MODE_POLY_SUB1024) ||
               (mode_q == MODE_POINTWISE_MUL1024_MONTY_DMA)) begin
-            pointwise_idx_q <= 10'h0;
+            pointwise_idx_q <= PW_IDX_W'(0);
+            pw_phase_q      <= PW_PH_READ_A;
+            pw_a_hold_q     <= 32'h0;
             dma_pw_state_q  <= DMA_PW_IDLE;
             dma_copy_idx_q  <= 11'h0;
           end else if (mode_q == MODE_NTT_HLS_DMA) begin
@@ -597,6 +774,64 @@ module falcon_accelerator #(
 
       // Operation completion
       if (busy_q) begin
+        if (ENABLE_FPGA_ULTRALIGHT) begin
+          // ------------------------------------------------------------------
+          // FPGA-ULTRALIGHT completion: NO multipliers anywhere in this path.
+          // - pointwise modes : light XOR, works on the DMA/obi window.
+          // - every other mode: fixed-latency stub, output = input ^ pattern.
+          // busy/done/done_int_o behaviour is preserved.
+          // ------------------------------------------------------------------
+          if ((mode_q == MODE_POINTWISE_MUL1024) ||
+              (mode_q == MODE_POINTWISE_MUL1024_MONTY) ||
+              (mode_q == MODE_POLY_SUB1024) ||
+              (mode_q == MODE_POINTWISE_MUL1024_MONTY_DMA)) begin
+            // Synchronous BRAM compute. Port B read returns the value one
+            // cycle later, so each pair takes 3 clock cycles:
+            //   READ_A : ra_b = i            (A[i])
+            //   READ_B : ra_b = i+PW_HALF    (B[i]); latch A[i] into pw_a_hold
+            //   WRITE  : wa_b = i, we=1, wdata = A[i] op B[i]
+            // The write uses the registered read data pw_rd_b (B[i]) that
+            // becomes valid during WRITE, so the result equals the previous
+            // light XOR/sub datapath. Net effect identical, just slower.
+            pw_use_sub <= (mode_q == MODE_POLY_SUB1024);
+
+            case (pw_phase_q)
+              PW_PH_READ_A: begin
+                pw_phase_q <= PW_PH_READ_B;
+              end
+
+              PW_PH_READ_B: begin
+                // point_ra_b / obira_b already point at B[i] this cycle; the
+                // value just read (A[i]) sits in pw_rd_b. Latch it.
+                pw_a_hold_q <= pw_rd_b;
+                pw_phase_q  <= PW_PH_WRITE;
+              end
+
+              default: begin // PW_PH_WRITE
+                // we_b asserted combinationally; store C[i]=A[i] op B[i].
+                if (pointwise_idx_q == PW_LOOP_END) begin
+                  busy_q   <= 1'b0;
+                  done_q   <= 1'b1;
+                  output_q <= (mode_q == MODE_POINTWISE_MUL1024_MONTY_DMA) ? 32'h0000_0D12 : 32'h0000_0C11;
+                  pw_phase_q <= PW_PH_READ_A;
+                end else begin
+                  pointwise_idx_q <= pointwise_idx_q + PW_IDX_W'(1);
+                  pw_phase_q      <= PW_PH_READ_A;
+                end
+              end
+            endcase
+          end else begin
+            // Fixed-latency light stub (MODE_NTT, MODE_NTT_HLS, MODE_INTT_HLS,
+            // MONTY/DMA control modes, DUMMY, ...).
+            cycle_cnt_q <= cycle_cnt_q + 8'h1;
+
+            if (cycle_cnt_q == 8'd16) begin
+              busy_q   <= 1'b0;
+              done_q   <= 1'b1;
+              output_q <= input_q ^ 32'hFACC_0001;
+            end
+          end
+        end else begin
         if (mode_q == MODE_NTT_HLS_DMA) begin
           unique case (ntt_dma_state_q)
             NTT_DMA_IDLE: begin
@@ -708,10 +943,36 @@ module falcon_accelerator #(
             output_q <= 32'h0000_0D11;
           end
         end else if ((mode_q == MODE_POINTWISE_MUL1024) || (mode_q == MODE_POINTWISE_MUL1024_MONTY) || (mode_q == MODE_POLY_SUB1024) || (mode_q == MODE_POINTWISE_MUL1024_MONTY_DMA)) begin
-          // Iterative 1024-coefficient pointwise modular multiplication.
-          // A is stored in pointwise_mem_q[0..1023].
-          // B is stored in pointwise_mem_q[1024..2047].
-          // C overwrites pointwise_mem_q[0..1023].
+          // FPGA-LIGHT-AGGRESSIVE iterative pointwise over POINTWISE_MEM_N (512)
+          // words: A in mem[0..PW_HALF-1], B in mem[PW_HALF..MEM_N-1],
+          // C overwrites A. Pair count = PW_HALF (256).
+          // A is stored in mem[0..255].
+          // B is stored in mem[256..511].
+          // C overwrites mem[0..255].
+          // FPGA-light: when ENABLE_LIGHT_POINTWISE the modular multipliers are
+          // replaced by a logic-only XOR, so no DSP / wide multipliers are
+          // inferred. Validates SoC+DMA+accelerator data flow, not Falcon
+          // crypto (kept only in simulation).
+          if (ENABLE_LIGHT_POINTWISE) begin
+            if (mode_q == MODE_POINTWISE_MUL1024_MONTY_DMA) begin
+              obi_window_mem_q[pointwise_idx_q] <=
+                obi_window_mem_q[pointwise_idx_q] ^
+                obi_window_mem_q[{1'b1, pointwise_idx_q}];
+            end else if (mode_q == MODE_POINTWISE_MUL1024_MONTY) begin
+              pointwise_mem_q[pointwise_idx_q] <=
+                pointwise_mem_q[pointwise_idx_q] ^
+                pointwise_mem_q[{1'b1, pointwise_idx_q}];
+            end else if (mode_q == MODE_POLY_SUB1024) begin
+              pointwise_mem_q[pointwise_idx_q] <= mq_sub(
+                pointwise_mem_q[pointwise_idx_q],
+                pointwise_mem_q[{1'b1, pointwise_idx_q}]
+              );
+            end else begin
+              pointwise_mem_q[pointwise_idx_q] <=
+                pointwise_mem_q[pointwise_idx_q] ^
+                pointwise_mem_q[{1'b1, pointwise_idx_q}];
+            end
+          end else begin
             if (mode_q == MODE_POINTWISE_MUL1024_MONTY_DMA) begin
               obi_window_mem_q[pointwise_idx_q] <= mq_montymul32(
                 obi_window_mem_q[pointwise_idx_q],
@@ -733,13 +994,14 @@ module falcon_accelerator #(
                 mod_q(pointwise_mem_q[{1'b1, pointwise_idx_q}])
               );
             end
+          end
 
-          if (pointwise_idx_q == 10'd1023) begin
+          if (pointwise_idx_q == PW_LOOP_END) begin
             busy_q   <= 1'b0;
             done_q   <= 1'b1;
             output_q <= (mode_q == MODE_POINTWISE_MUL1024_MONTY_DMA) ? 32'h0000_0D12 : 32'h0000_0C11;
           end else begin
-            pointwise_idx_q <= pointwise_idx_q + 10'd1;
+            pointwise_idx_q <= pointwise_idx_q + PW_IDX_W'(1);
           end
         end else begin
           // Local modes keep the previous fixed-latency behaviour.
@@ -770,8 +1032,95 @@ module falcon_accelerator #(
             endcase
           end
         end
+        end // else: ENABLE_FPGA_ULTRALIGHT = 0 (full FSM, not synthesized here)
       end
     end
+  end
+
+  // --------------------------------------------------------------------------
+  // Pointwise compute: drive the port-B write/read of the target memory.
+  // The compute RAM is pointwise_mem_q for all pointwise modes except the DMA
+  // mode (MODE_POINTWISE_MUL1024_MONTY_DMA), which works on the obi window.
+  // pw_rd_b selects the registered read of the target port B.
+  // --------------------------------------------------------------------------
+  wire [31:0] pw_rd_b = (mode_q == MODE_POINTWISE_MUL1024_MONTY_DMA) ? obi_rdata_b : point_rdata_b;
+
+  // Compute is active during the pointwise WRITE phase.
+  wire pw_write_active = busy_q &&
+      ((mode_q == MODE_POINTWISE_MUL1024) ||
+       (mode_q == MODE_POINTWISE_MUL1024_MONTY) ||
+       (mode_q == MODE_POLY_SUB1024) ||
+       (mode_q == MODE_POINTWISE_MUL1024_MONTY_DMA)) &&
+      (pw_phase_q == PW_PH_WRITE);
+
+  wire pw_uses_obi  = (mode_q == MODE_POINTWISE_MUL1024_MONTY_DMA);
+  wire [31:0] pw_cwdata = pw_use_sub ? mq_sub(pw_a_hold_q, pw_rd_b) :
+                                       (pw_a_hold_q ^ pw_rd_b);
+
+  // Port-B compute read address (read-only port): A[i] in READ_A, B[i] in READ_B.
+  assign point_ra_b = (pw_phase_q == PW_PH_READ_B) ? {1'b1, pointwise_idx_q} : pointwise_idx_q;
+  assign obira_b    = (pw_phase_q == PW_PH_READ_B) ? {1'b1, pointwise_idx_q} : pointwise_idx_q;
+
+  // pointwise_mem_q single write port (A): compute write OR software write.
+  assign point_wen_a = point_we_a | (pw_write_active && !pw_uses_obi);
+  assign point_waddr = (pw_write_active && !pw_uses_obi) ? pointwise_idx_q : point_wa_a;
+  assign point_wdata = (pw_write_active && !pw_uses_obi) ? pw_cwdata : point_wdata_a;
+
+  // obi_window_mem_q single write port (A): compute write OR OBI write.
+  assign obi_wen_a = obiwe_a | (pw_write_active && pw_uses_obi);
+  assign obi_waddr = (pw_write_active && pw_uses_obi) ? pointwise_idx_q : obiwa_a;
+  assign obi_wdata = (pw_write_active && pw_uses_obi) ? pw_cwdata : obi_wdata_a;
+
+  // --------------------------------------------------------------------------
+  // pointwise_mem_q port A : software register access (DATA_WDATA / DATA_RDATA).
+  // --------------------------------------------------------------------------
+  assign point_we_a = reg_req_i.valid &&
+                      reg_req_i.write &&
+                      reg_addr      == DATA_WDATA_OFFSET &&
+                      ((mode_q == MODE_POINTWISE_MUL1024) ||
+                       (mode_q == MODE_POINTWISE_MUL1024_MONTY) ||
+                       (mode_q == MODE_POLY_SUB1024)) &&
+                      (data_index_q & ~PW_IDX_MASK) == 32'h0;
+  assign point_wa_a    = data_index_q[PW_MEM_W-1:0];
+  assign point_wdata_a = reg_req_i.wdata;
+  // Port A read always tracks the software data index for DATA_RDATA.
+  assign point_ra_a = data_index_q[PW_MEM_W-1:0];
+
+  // --------------------------------------------------------------------------
+  // Synchronous block-RAM inference for pointwise_mem_q.
+  // ONE write port (A, shared by software and pointwise compute) plus two
+  // registered read ports. This matches UG901 "single write port + multiple
+  // read ports", which Vivado maps to a single BRAM tile.
+  // --------------------------------------------------------------------------
+  always_ff @(posedge clk_i) begin
+    if (point_wen_a) pointwise_mem_q[point_waddr] <= point_wdata;
+    point_rdata_a <= pointwise_mem_q[point_ra_a];
+  end
+
+  always_ff @(posedge clk_i) begin
+    point_rdata_b <= pointwise_mem_q[point_ra_b];
+  end
+
+  // --------------------------------------------------------------------------
+  // obi_window_mem_q port A write enable / addresses (OBI linear window).
+  // --------------------------------------------------------------------------
+  assign obiwe_a    = obi_req_i.req && obi_req_i.we;
+  assign obiwa_a    = obi_word_index;
+  assign obi_wdata_a = obi_req_i.wdata;
+  assign obira_a    = obi_word_index;
+
+  // --------------------------------------------------------------------------
+  // Synchronous block-RAM inference for obi_window_mem_q.
+  // ONE write port (A, shared by OBI and pointwise DMA compute) plus two
+  // registered read ports.
+  // --------------------------------------------------------------------------
+  always_ff @(posedge clk_i) begin
+    if (obi_wen_a) obi_window_mem_q[obi_waddr] <= obi_wdata;
+    obi_rdata_a <= obi_window_mem_q[obira_a];
+  end
+
+  always_ff @(posedge clk_i) begin
+    obi_rdata_b <= obi_window_mem_q[obira_b];
   end
 
   // --------------------------------------------------------------------------
@@ -830,8 +1179,11 @@ module falcon_accelerator #(
             reg_rsp_o.rdata = hls_ntt_debug_rdata;
           end else if (mode_q == MODE_INTT_HLS) begin
             reg_rsp_o.rdata = hls_intt_debug_rdata;
-          end else if (((mode_q == MODE_POINTWISE_MUL1024) || (mode_q == MODE_POINTWISE_MUL1024_MONTY) || (mode_q == MODE_POLY_SUB1024)) && data_index_q[31:11] == 21'h0) begin
-            reg_rsp_o.rdata = pointwise_mem_q[data_index_q[10:0]];
+          end else if (((mode_q == MODE_POINTWISE_MUL1024) || (mode_q == MODE_POINTWISE_MUL1024_MONTY) || (mode_q == MODE_POLY_SUB1024)) && (data_index_q & ~PW_IDX_MASK) == 32'h0) begin
+            // Synchronous BRAM read (port A); data is one cycle older than the
+            // current data_index_q, mirroring the 1-cycle read latency accepted
+            // for the BRAM migration.
+            reg_rsp_o.rdata = point_rdata_a;
           end else if (data_index_q[31:5] == 27'h0) begin
             reg_rsp_o.rdata = ntt_mem_q[data_index_q[4:0]];
           end else begin
@@ -863,15 +1215,16 @@ module falcon_accelerator #(
       obi_word1024_q   <= 32'h0;
     end else begin
       if (obi_req_i.req && obi_req_i.we) begin
+        // Memory write performed via the synchronous BRAM port A (obiwe_a),
+        // so obi_window_mem_q has a single registered writer.
         obi_last_wdata_q <= obi_req_i.wdata;
-        obi_window_mem_q[obi_word_index] <= obi_req_i.wdata;
 
         // Debug mirrors.
         if (obi_word_index == 11'd0) begin
           obi_word0_q <= obi_req_i.wdata;
         end else if (obi_word_index == 11'd1) begin
           obi_word1_q <= obi_req_i.wdata;
-        end else if (obi_word_index == 11'd1024) begin
+        end else if (obi_word_index == POINTWISE_MEM_N - 1) begin
           obi_word1024_q <= obi_req_i.wdata;
         end
       end
@@ -894,7 +1247,8 @@ module falcon_accelerator #(
       obi_rvalid_q <= obi_req_i.req;
 
       if (obi_req_i.req && !obi_req_i.we) begin
-        obi_rdata_q <= obi_window_mem_q[obi_word_index];
+        // Registered BRAM port A read (obi_rdata_a) for the current address.
+        obi_rdata_q <= obi_rdata_a;
       end
     end
   end
